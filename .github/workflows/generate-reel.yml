@@ -1,4 +1,4 @@
-name: Generate AI Reel
+name: Generate AI Reel V4
 
 on:
   workflow_dispatch:
@@ -7,14 +7,6 @@ on:
         description: Episode number
         required: true
         default: '1'
-      topic:
-        description: Current episode topic
-        required: true
-        default: 'The Iron Man post-credit scene that started the Avengers'
-      next_topic:
-        description: Next episode topic (use NONE for finale)
-        required: true
-        default: 'Who is Nick Fury and why did he create the Avengers Initiative?'
 
 permissions:
   contents: read
@@ -28,8 +20,6 @@ jobs:
       CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       PART: ${{ inputs.part }}
-      TOPIC: ${{ inputs.topic }}
-      NEXT_TOPIC: ${{ inputs.next_topic }}
       ONNX_PROVIDER: CPUExecutionProvider
     steps:
       - name: Checkout repository
@@ -48,64 +38,8 @@ jobs:
           mkdir -p models output work
           curl -fL --retry 2 https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/kokoro-v1.0.onnx -o models/kokoro.onnx
           curl -fL --retry 2 https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/voices-v1.0.bin -o models/voices.bin
-      - name: Generate script and images
-        run: |
-          python <<'PY'
-          import os, json, requests, base64, re
-          from pathlib import Path
-          from PIL import Image
-          part = int(os.environ['PART'])
-          if not 1 <= part <= 200:
-              raise ValueError('Episode number must be between 1 and 200')
-          topic = os.environ['TOPIC'].strip()
-          next_topic = os.environ['NEXT_TOPIC'].strip()
-          finale = part == 200 or next_topic.upper() == 'NONE'
-          ending = ('End with a concise series recap; do not promise another episode.' if finale else
-                    f'End with an intriguing specific question that Part {part+1} will answer about {next_topic}. Mention Part {part+1}.')
-          prompt = f"""
-          You are a professional Marvel researcher and short-form cinematic storyteller.
-          SERIES: Things You Should Know Before Watching Avengers Doomsday
-          EPISODE: {part}
-          CURRENT TOPIC: {topic}
-          NEXT TOPIC: {next_topic}
-
-          Tell one specific, memorable story, not a generic movie summary.
-          Start with the spoken line: Things you should know before watching Avengers Doomsday. Part {part}.
-          Immediately follow with a surprising fact or question. Explain the event, the character's motivation and its consequences. Include specific established facts, and explain why the event is useful background for Doomsday. Do not claim a confirmed connection where none is established.
-          Distinguish MCU canon, other film universes, comic canon and speculation. Never invent unreleased plot details. Avoid unsupported claims, filler and repetition.
-          {ending}
-          Use natural spoken English, short sentences, and 100 to 115 words total including intro and ending. Split narration into exactly ten nonempty scenes. Each image prompt should show a distinct visual beat, with consistent character design, alternating wide shots, closeups, action poses and environmental detail. Original cinematic fan illustrations, not screenshots, vertical composition, no text or watermark.
-          Return JSON only: title (string), caption (string), hashtags (array of strings), scenes (array of exactly ten objects, each with narration and image_prompt strings). Caption must include episode number, title, curiosity hook and next episode teaser unless finale. Keep it concise. Do not invent source citations.
-          """
-          response = requests.post(
-              'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent',
-              headers={'x-goog-api-key': os.environ['GEMINI_API_KEY']},
-              json={'contents':[{'parts':[{'text':prompt}]}], 'generationConfig':{'responseMimeType':'application/json'}}, timeout=120)
-          response.raise_for_status()
-          raw = response.json()
-          text = ''.join(p.get('text','') for p in raw['candidates'][0]['content']['parts'] if not p.get('thought',False))
-          data = json.loads(text)
-          if len(data['scenes']) != 10 or any(not isinstance(s.get(k),str) or not s[k].strip() for s in data['scenes'] for k in ('narration','image_prompt')):
-              raise ValueError('Expected ten nonempty scenes')
-          narration = '\n\n'.join(s['narration'] for s in data['scenes'])
-          count = len(narration.split())
-          if not 85 <= count <= 130:
-              raise ValueError(f'Narration length outside acceptable range: {count} words')
-          Path('output/episode.json').write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding='utf-8')
-          Path('output/script.txt').write_text(narration, encoding='utf-8')
-          Path('output/caption.txt').write_text(data['caption']+'\n\n'+' '.join(data['hashtags'])+'\n\nAI-generated fan illustrations. Unofficial fan series.',encoding='utf-8')
-          for i, scene in enumerate(data['scenes']):
-              result = requests.post(
-                  f"https://api.cloudflare.com/client/v4/accounts/{os.environ['CF_ACCOUNT']}/ai/run/@cf/black-forest-labs/flux-1-schnell",
-                  headers={'Authorization':f"Bearer {os.environ['CF_TOKEN']}"},
-                  json={'prompt':scene['image_prompt'],'steps':4}, timeout=120)
-              result.raise_for_status()
-              path = Path(f'work/scene_{i}.jpg')
-              path.write_bytes(base64.b64decode(result.json()['result']['image']))
-              with Image.open(path) as im:
-                  im.verify()
-              print(f'Scene {i+1}: image generated',flush=True)
-          PY
+      - name: Load approved script and generate images
+        run: python prepare_episode.py
       - name: Generate narration and render video
         run: python render_reel_v3.py
       - name: Verify final video
