@@ -1,0 +1,100 @@
+name: Generate AI Reels V5 Batch
+
+on:
+  workflow_dispatch:
+    inputs:
+      start_part:
+        description: First episode (1-200)
+        required: true
+        default: '2'
+      end_part:
+        description: Last episode (max 12 per batch)
+        required: true
+        default: '4'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: doomsday-batch-production
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      parts: ${{ steps.range.outputs.parts }}
+    steps:
+      - name: Validate episode range
+        id: range
+        env:
+          START: ${{ inputs.start_part }}
+          END: ${{ inputs.end_part }}
+        run: |
+          python3 <<'PYCODE'
+          import os, json
+          start, end = int(os.environ['START']), int(os.environ['END'])
+          if not (1 <= start <= end <= 200 and end-start+1 <= 12):
+              raise SystemExit('Choose an inclusive range within 1-200, up to 12 episodes.')
+          parts = list(range(start, end+1))
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write('parts=' + json.dumps(parts) + '\n')
+          print('Episodes:', parts)
+          PYCODE
+  generate-video:
+    needs: plan
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        part: ${{ fromJSON(needs.plan.outputs.parts) }}
+    name: Generate Part ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      PART: ${{ matrix.part }}
+      ONNX_PROVIDER: CPUExecutionProvider
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg espeak-ng libsndfile1 fonts-dejavu-core
+          pip install requests pillow kokoro-onnx soundfile faster-whisper
+      - name: Download voice model
+        run: |
+          mkdir -p models output work
+          curl -fL --retry 2 https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/kokoro-v1.0.onnx -o models/kokoro.onnx
+          curl -fL --retry 2 https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/voices-v1.0.bin -o models/voices.bin
+      - name: Load approved script and generate images
+        run: python prepare_episode.py
+      - name: Generate narration and render video
+        run: python render_reel_v3.py
+      - name: Verify final video
+        run: |
+          python <<'PY'
+          import os,json,subprocess
+          p=f"output/Part_{int(os.environ['PART']):03d}.mp4"
+          d=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_streams','-show_format','-of','json',p]))
+          v=next(s for s in d['streams'] if s['codec_type']=='video')
+          assert (v['width'],v['height'])==(1080,1920)
+          assert 0<float(d['format']['duration'])<=60.1
+          assert any(s['codec_type']=='audio' for s in d['streams'])
+          print('Verified video:',p,d['format']['duration'],'seconds')
+          PY
+      - name: Upload completed Reel
+        uses: actions/upload-artifact@v6
+        with:
+          name: Doomsday-Reel-${{ matrix.part }}
+          path: output/
+          retention-days: 7
+          compression-level: 0
