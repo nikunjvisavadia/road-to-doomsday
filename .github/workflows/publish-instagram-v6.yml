@@ -1,0 +1,107 @@
+name: Publish Instagram Reel V6.1
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Successful V4 generation run ID (Part 1)
+        required: true
+        type: string
+      publish:
+        description: Publish publicly (unchecked = upload and validate only)
+        required: true
+        type: boolean
+        default: false
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: instagram-publishing
+  cancel-in-progress: false
+jobs:
+  publish-reel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      IG_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+      IG_ID: ${{ secrets.INSTAGRAM_ACCOUNT_ID }}
+      PUBLISH: ${{ inputs.publish }}
+    steps:
+      - name: Download approved Part 1
+        uses: actions/download-artifact@v5
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run_id }}
+          name: Doomsday-Reel-1
+          path: reel
+      - name: Upload and optionally publish
+        run: |
+          python3 <<'PY'
+          import json, os, time, urllib.parse, urllib.request, urllib.error
+          from pathlib import Path
+          token=os.environ['IG_TOKEN']; account=os.environ['IG_ID']
+          publish=os.environ['PUBLISH'].lower()=='true'
+          base='https://graph.facebook.com/v26.0'
+          def call(url, data=None, headers=None):
+              h={'Authorization':'Bearer '+token}
+              h.update(headers or {})
+              if isinstance(data,dict): data=urllib.parse.urlencode(data).encode()
+              req=urllib.request.Request(url,data=data,headers=h)
+              try:
+                  with urllib.request.urlopen(req,timeout=120) as r:
+                      result=json.load(r)
+              except urllib.error.HTTPError as e:
+                  print('HTTP',e.code,e.read().decode(errors='replace').replace(token,'[REDACTED]'))
+                  raise SystemExit('Meta request failed; inspect before retrying.')
+              if 'error' in result: raise SystemExit('Meta returned an error')
+              return result
+          profile=call(f'{base}/{account}?fields=id,username')
+          if profile.get('username','').lower()!='themarveltimeline':
+              raise SystemExit('Wrong Instagram account')
+          video=Path('reel/Part_001.mp4')
+          meta=json.loads(Path('reel/episode.json').read_text())
+          if int(meta['part'])!=1 or not video.is_file() or not video.stat().st_size:
+              raise SystemExit('Incorrect or missing Part 1 artifact')
+          caption=Path('reel/caption.txt').read_text().strip()
+          if not caption or len(caption)>2200: raise SystemExit('Invalid caption length')
+          marker='Part 001'
+          if not caption.startswith(marker): raise SystemExit('Unexpected caption format')
+          recent=call(f'{base}/{account}/media?fields=id,caption,permalink&limit=50')
+          for item in recent.get('data',[]):
+              if item.get('caption','').startswith(marker):
+                  raise SystemExit('Part 1 already exists: '+str(item.get('permalink','')))
+          c=call(f'{base}/{account}/media',{'media_type':'REELS','upload_type':'resumable','caption':caption,'share_to_feed':'true'})
+          cid=str(c['id'])
+          uri=c.get('uri',f'https://rupload.facebook.com/ig-api-upload/v26.0/{cid}')
+          u=urllib.parse.urlparse(uri)
+          if u.scheme!='https' or u.hostname!='rupload.facebook.com': raise SystemExit('Unexpected upload host')
+          print('Container ID:',cid,flush=True)
+          result=call(uri,video.read_bytes(),{'Authorization':'OAuth '+token,'offset':'0','file_size':str(video.stat().st_size),'Content-Type':'application/octet-stream'})
+          if result.get('success') is not True: raise SystemExit('Upload not confirmed')
+          print('Video uploaded successfully',flush=True)
+          for _ in range(30):
+              status=call(f'{base}/{cid}?fields=status_code').get('status_code')
+              print('Container status:',status,flush=True)
+              if status=='FINISHED': break
+              if status in ('ERROR','EXPIRED','PUBLISHED'): raise SystemExit('Unexpected container status')
+              time.sleep(10)
+          else: raise SystemExit('Processing timed out; no publish attempted')
+          if not publish:
+              print('Validation successful. No public post created.')
+              raise SystemExit(0)
+          print('Publishing Part 1 publicly; do not rerun blindly if this call fails.',flush=True)
+          post=call(f'{base}/{account}/media_publish',{'creation_id':cid})
+          mid=str(post['id'])
+          print('Published media ID:',mid,flush=True)
+          Path('publication.json').write_text(json.dumps({'part':1,'media_id':mid,'container_id':cid},indent=2))
+          info=call(f'{base}/{mid}?fields=id,permalink,media_type')
+          print('Published Reel:',info.get('permalink'),flush=True)
+          Path('publication.json').write_text(json.dumps({'part':1,'media_id':mid,'container_id':cid,'permalink':info.get('permalink')},indent=2))
+          PY
+      - name: Preserve publication receipt
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: Instagram-Part-001-receipt
+          path: publication.json
+          if-no-files-found: ignore
+          retention-days: 30
