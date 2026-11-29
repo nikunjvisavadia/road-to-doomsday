@@ -1,0 +1,103 @@
+
+name: Test Instagram API
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-instagram:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    env:
+      INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+      INSTAGRAM_ACCOUNT_ID: ${{ secrets.INSTAGRAM_ACCOUNT_ID }}
+
+    steps:
+      - name: Test Instagram connection
+        run: |
+          python3 <<'PY'
+          import os
+          import json
+          import urllib.request
+          import urllib.parse
+          import urllib.error
+
+          token = os.environ["INSTAGRAM_ACCESS_TOKEN"]
+          account = os.environ["INSTAGRAM_ACCOUNT_ID"]
+
+          if not token or not account:
+              raise SystemExit("Missing Instagram secrets")
+
+          expected_username = "themarveltimeline"
+
+          def request(url, fields):
+              query = urllib.parse.urlencode(fields)
+
+              req = urllib.request.Request(
+                  f"{url}?{query}",
+                  headers={
+                      "Authorization": f"Bearer {token}"
+                  }
+              )
+
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      return json.loads(r.read())
+              except urllib.error.HTTPError as e:
+                  result = e.read().decode()
+                  print(f"HTTP {e.code}: {result.replace(token, '[REDACTED]')}")
+                  return None
+
+          hosts = [
+              "https://graph.facebook.com/v26.0",
+              "https://graph.instagram.com/v26.0"
+          ]
+
+          connected = None
+
+          for host in hosts:
+              print(f"\nTesting API: {host}")
+
+              profile = request(
+                  f"{host}/{account}",
+                  {"fields": "id,username"}
+              )
+
+              if profile and profile.get("username"):
+                  connected = host
+
+                  print("Account ID:", profile.get("id"))
+                  print("Username:", profile.get("username"))
+
+                  if profile["username"].lower() != expected_username:
+                      raise SystemExit("ERROR: Incorrect Instagram account")
+
+                  break
+
+          if not connected:
+              raise SystemExit("Instagram connection failed")
+
+          print("\nInstagram account verification: SUCCESS")
+          print("Working API endpoint:", connected)
+
+          print("\nChecking publishing limit...")
+
+          limit = request(
+              f"{connected}/{account}/content_publishing_limit",
+              {"fields": "quota_usage,config"}
+          )
+
+          if limit is None:
+              raise SystemExit(
+                  "Account connected, but publishing limit check failed"
+              )
+
+          print(json.dumps(limit, indent=2))
+          print("\nPublishing limit check: SUCCESS")
+          print("Read-only tests completed.")
+          print("No content was published.")
+          PY
