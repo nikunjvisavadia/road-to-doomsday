@@ -1,0 +1,93 @@
+
+name: Test AI Services
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-ai:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Test Gemini API
+        id: gemini
+        continue-on-error: true
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          mkdir -p output
+
+          curl --silent --show-error --fail --max-time 90 \
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent" \
+            -H "x-goog-api-key: $GEMINI_API_KEY" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "contents": [{
+                "parts": [{
+                  "text": "Write a 100-word Instagram Reel narration titled Things you should know before watching Avengers Doomsday Part 1. Explain how Iron Man started the MCU in 2008. Avoid unconfirmed movie spoilers."
+                }]
+              }]
+            }' \
+            -o output/gemini-response.json
+
+          jq -er '[.candidates[0].content.parts[] | select(.thought != true) | .text // empty] | join("\n") | select(length > 0)' \
+            output/gemini-response.json \
+            > output/script.txt
+
+          echo "Gemini API: SUCCESS"
+
+      - name: Test Cloudflare AI
+        id: cloudflare
+        continue-on-error: true
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          mkdir -p output
+
+          curl --silent --show-error --fail --max-time 120 \
+            "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/ai/run/@cf/black-forest-labs/flux-1-schnell" \
+            -H "Authorization: Bearer $CF_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "prompt": "Cinematic original illustration of a futuristic red and gold armored mechanical suit inside a dark engineering workshop, glowing blue energy reactor, dramatic lighting, highly detailed, no text, vertical composition",
+              "steps": 4
+            }' \
+            -o output/cloudflare-response.json
+
+          jq -er '.result.image | select(type == "string" and length > 0)' \
+            output/cloudflare-response.json \
+            | base64 --decode > output/test-image.jpg
+
+          test -s output/test-image.jpg
+          file output/test-image.jpg
+          echo "Cloudflare AI: SUCCESS"
+
+      - name: Save test results
+        if: always()
+        run: |
+          mkdir -p output
+          echo "Gemini: ${{ steps.gemini.outcome }}" > output/status.txt
+          echo "Cloudflare: ${{ steps.cloudflare.outcome }}" >> output/status.txt
+          cat output/status.txt
+
+      - name: Upload generated files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-test-results
+          path: |
+            output/script.txt
+            output/test-image.jpg
+            output/status.txt
+          retention-days: 3
+
+      - name: Verify all tests passed
+        if: always()
+        run: |
+          test "${{ steps.gemini.outcome }}" = "success"
+          test "${{ steps.cloudflare.outcome }}" = "success"
