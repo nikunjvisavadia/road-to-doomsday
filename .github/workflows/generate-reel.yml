@@ -30,6 +30,9 @@ jobs:
       ONNX_PROVIDER: CPUExecutionProvider
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+    
       - name: Setup Python
         uses: actions/setup-python@v6
         with:
@@ -39,7 +42,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y ffmpeg espeak-ng libsndfile1 fonts-dejavu-core
-          pip install requests pillow kokoro-onnx soundfile
+          pip install requests pillow kokoro-onnx soundfile faster-whisper
 
       - name: Download voice model
         run: |
@@ -68,7 +71,11 @@ jobs:
           Return JSON only with these keys:
           title, caption, hashtags, scenes.
 
-          scenes must contain exactly five objects.
+          scenes must contain exactly ten objects.
+          Each scene must represent a different visual shot.
+          Use different camera angles, environments,
+          wide shots, close-ups and action compositions.
+          Total narration must be 100 to 115 words.
           Each object must contain narration and image_prompt.
 
           Total narration: 90 to 110 words.
@@ -106,7 +113,7 @@ jobs:
           )
 
           data = json.loads(text)
-          assert len(data["scenes"]) == 5
+          assert len(data["scenes"]) == 10
 
           Path("output/episode.json").write_text(
               json.dumps(data, indent=2), encoding="utf-8"
@@ -148,172 +155,7 @@ jobs:
           PY
 
       - name: Generate narration and render video
-        run: |
-          python <<'PY'
-          import json, subprocess, textwrap, math
-          import os
-          from pathlib import Path
-          from PIL import Image, ImageDraw, ImageFont, ImageOps
-          from kokoro_onnx import Kokoro
-          import soundfile as sf
-
-          data = json.loads(
-              Path("output/episode.json").read_text()
-          )
-          part = int(os.environ["PART"])
-
-          kokoro = Kokoro(
-              "models/kokoro.onnx",
-              "models/voices.bin"
-          )
-
-          font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-          font = ImageFont.truetype(font_path, 43)
-          title_font = ImageFont.truetype(font_path, 33)
-
-          clips = []
-          total = 0
-
-          for i, scene in enumerate(data["scenes"]):
-              samples, rate = kokoro.create(
-                  scene["narration"],
-                  voice="am_michael",
-                  speed=1.12,
-                  lang="en-us"
-              )
-
-              audio = f"work/voice_{i}.wav"
-              sf.write(audio, samples, rate)
-              duration = len(samples) / rate
-              total += duration
-              frames = math.ceil(duration * 30)
-
-              image = Image.open(
-                  f"work/scene_{i}.jpg"
-              ).convert("RGB")
-
-              image = ImageOps.fit(image, (1080, 1920))
-              image.save(f"work/background_{i}.jpg")
-
-              overlay = Image.new(
-                  "RGBA", (1080, 1920), (0, 0, 0, 0)
-              )
-              draw = ImageDraw.Draw(overlay)
-
-              draw.rounded_rectangle(
-                  (75, 140, 1005, 275),
-                  radius=22, fill=(0, 0, 0, 210)
-              )
-              draw.text(
-                  (540, 175), "ROAD TO DOOMSDAY",
-                  font=title_font, anchor="mm",
-                  fill="#9AF5BA"
-              )
-              draw.text(
-                  (540, 230), f"PART {part:03d}",
-                  font=title_font, anchor="mm",
-                  fill="white"
-              )
-
-              lines = textwrap.wrap(
-                  scene["narration"], width=32
-              )
-
-              y = 1480 - (len(lines) * 54)
-
-              draw.rounded_rectangle(
-                  (70, y-35, 1010, 1530),
-                  radius=24, fill=(0, 0, 0, 205)
-              )
-
-              for line in lines:
-                  draw.text(
-                      (540, y), line,
-                      font=font, anchor="mt",
-                      fill="white",
-                      stroke_width=1,
-                      stroke_fill="black"
-                  )
-                  y += 54
-
-              overlay.save(f"work/overlay_{i}.png")
-
-              clip = f"work/clip_{i}.mp4"
-
-              filters = (
-                  "[0:v]scale=2160:3840,"
-                  f"zoompan=z='min(zoom+0.0008,1.12)':"
-                  "x='iw/2-iw/zoom/2':"
-                  "y='ih/2-ih/zoom/2':"
-                  f"d={frames}:s=1080x1920:fps=30[bg];"
-                  "[bg][1:v]overlay=0:0[v]"
-              )
-
-              subprocess.run([
-                  "ffmpeg", "-y", "-loglevel", "error",
-                  "-i", f"work/background_{i}.jpg",
-                  "-loop", "1",
-                  "-i", f"work/overlay_{i}.png",
-                  "-i", audio,
-                  "-filter_complex", filters,
-                  "-map", "[v]", "-map", "2:a",
-                  "-t", str(duration),
-                  "-c:v", "libx264",
-                  "-preset", "ultrafast",
-                  "-crf", "23",
-                  "-pix_fmt", "yuv420p",
-                  "-c:a", "aac",
-                  "-ar", "48000",
-                  "-ac", "1",
-                  "-b:a", "128k",
-                  "-threads", "2",
-                  clip
-              ], check=True)
-
-              clips.append(f"file 'clip_{i}.mp4'")
-              print(f"Rendered scene {i+1}")
-
-          Path("work/concat.txt").write_text(
-              "\n".join(clips)
-          )
-
-          output = f"output/Part_{part:03d}.mp4"
-
-          command = [
-              "ffmpeg", "-y", "-loglevel", "error",
-              "-f", "concat", "-safe", "0",
-              "-i", "work/concat.txt"
-          ]
-
-          if total > 59.5:
-              factor = total / 59.5
-              command += [
-                  "-vf", f"setpts=PTS/{factor}",
-                  "-af", f"atempo={factor}",
-                  "-c:v", "libx264",
-                  "-preset", "veryfast",
-                  "-pix_fmt", "yuv420p",
-                  "-c:a", "aac"
-              ]
-          else:
-              command += ["-c", "copy"]
-
-          command += [
-              "-t", "60",
-              "-movflags", "+faststart", output
-          ]
-
-          subprocess.run(command, check=True)
-
-          subprocess.run([
-              "ffprobe", "-v", "error",
-              "-show_entries",
-              "format=duration:stream=width,height,codec_name",
-              "-of", "json", output
-          ], check=True)
-
-          print(f"Completed: {output}")
-          PY
+        run: python render_reel_v2.py
 
       - name: Upload completed Reel
         uses: actions/upload-artifact@v6
