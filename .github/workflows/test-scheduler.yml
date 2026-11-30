@@ -1,0 +1,23 @@
+
+name: Test GitHub Scheduler
+
+on:
+  schedule:
+    - cron: '3-58/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scheduler-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+
+    steps:
+      - name: Verify automatic trigger
+        run: |
+          echo "Scheduler is working!"
+          echo "Trigger: ${{ github.event_name }}"
+          echo "Current UTC time:"
+          date -u
