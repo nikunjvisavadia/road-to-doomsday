@@ -1,5 +1,6 @@
 """One ordered episode per run. Persistent journal in repository; fail closed on ambiguous publishing."""
-import os,json,time,re,subprocess,zipfile,io
+import os,json,time,re,subprocess,zipfile,io,sys
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 import requests
 BASE='https://graph.facebook.com/v26.0'
@@ -19,7 +20,7 @@ def save(s):
     subprocess.run(['git','push','origin','HEAD:main'],check=True)
 
 def recent():
-    return api(f'{ACCOUNT}/media?fields=id,caption,permalink&limit=100')['data']
+    return api(f'{ACCOUNT}/media?fields=id,caption,permalink,timestamp&limit=100')['data']
 
 def matching(items,p):
     return [x for x in items if re.match(rf'^Part\s+0*{p}\b',x.get('caption',''),re.I)]
@@ -36,21 +37,53 @@ def artifact(p):
         return True
     return False
 
+def timestamp(value):
+    dt=datetime.fromisoformat(value.replace('Z','+00:00'))
+    if dt.tzinfo is None: raise RuntimeError('Timestamp missing timezone')
+    return dt
+
+def eligible(s,p,items):
+    if p<=1: return True
+    previous=s['published'].get(str(p-1),{})
+    mid=previous.get('media_id')
+    matches=[x for x in items if x['id']==mid] if mid else matching(items,p-1)
+    if len(matches)!=1: raise RuntimeError(f'Cannot verify previous Part {p-1}; inspect Instagram and journal')
+    posted=timestamp(matches[0]['timestamp'])
+    if previous.get('published_at'):
+        posted=max(posted,timestamp(previous['published_at']))
+    due=posted+timedelta(hours=2)
+    print('Previous publication:',posted.isoformat(),'Next eligible UTC:',due.isoformat(),flush=True)
+    return datetime.now(timezone.utc)>=due
+
+def gate_result(ready):
+    if os.environ.get('GITHUB_OUTPUT'):
+        with open(os.environ['GITHUB_OUTPUT'],'a') as f: f.write('ready='+str(ready).lower()+'\n')
+
 def main():
+    gate='--check' in sys.argv
+    public=os.environ.get('PUBLISH','false')=='true'
+    print('Trigger:',os.environ.get('GITHUB_EVENT_NAME'),'Public publishing:',public,flush=True)
     profile=api(f'{ACCOUNT}?fields=id,username')
     if profile.get('username','').lower()!='themarveltimeline': raise RuntimeError('Wrong account')
-    s=json.loads(STATE.read_text()); p=s['next_part']; items=recent()
-    if p>200: print('Campaign complete');return
-    found=matching(items,p)
+    s=json.loads(STATE.read_text()); p=s['next_part']; print('Next part:',p,flush=True)
+    if p>200: print('Campaign complete');gate_result(False);return
+    items=recent();found=matching(items,p)
     if len(found)>1: raise RuntimeError('Duplicate posts detected; manual review')
     if found:
-        s['published'][str(p)]={'media_id':found[0]['id'],'permalink':found[0].get('permalink')};s['next_part']=p+1;s['pending']=None;save(s);print('Reconciled existing post; no new post');return
+        print('Existing post found; reconciliation needed')
+        if gate: gate_result(public);return
+        if not public: return
+        s['published'][str(p)]={'media_id':found[0]['id'],'permalink':found[0].get('permalink'),'published_at':found[0]['timestamp']};s['next_part']=p+1;s['pending']=None;save(s);print('Reconciled existing post; no new post');return
     if s.get('pending'): raise RuntimeError('Unresolved publish attempt. Inspect Instagram and container; do not blindly clear journal.')
-    if p==2 and not matching(items,1): raise RuntimeError('Part 1 not found; verify existing publication before continuing')
-    if os.environ.get('PUBLISH','false')!='true': print(f'Preview: next part {p}; no publication or generation');return
+    due=eligible(s,p,items)
+    if not due: print('Not due: two-hour buffer active');gate_result(False);return
+    if not public: print('Preview: eligible; no publication or generation');gate_result(False);return
+    if gate: print('Eligible for production');gate_result(True);return
     Path('output').mkdir(exist_ok=True)
     if not artifact(p):
+        print(f'Generating new Part {p}',flush=True)
         e=dict(os.environ,PART=str(p));subprocess.run(['python','prepare_episode.py'],env=e,check=True);subprocess.run(['python','render_reel_v3.py'],env=e,check=True)
+    else: print(f'Reusing artifact for Part {p}',flush=True)
     approved=next(x for x in json.loads(Path('episodes.json').read_text(encoding='utf-8-sig')) if x['part']==p)
     meta=json.loads(Path('output/episode.json').read_text());caption=Path('output/caption.txt').read_text().strip();video=Path(f'output/Part_{p:03d}.mp4')
     if meta['part']!=p or Path('output/script.txt').read_text().split()!=approved['narration'].split() or not re.match(rf'^Part\s+0*{p}\b',caption) or len(caption)>2200: raise RuntimeError('Artifact validation failed')
@@ -71,6 +104,6 @@ def main():
     # Journal must be successfully pushed BEFORE irreversible publish.
     s['pending']={'part':p,'container_id':cid};save(s)
     post=api(f'{ACCOUNT}/media_publish',{'creation_id':cid});mid=str(post['id'])
-    s['published'][str(p)]={'media_id':mid};s['next_part']=p+1;s['pending']=None;save(s)
+    s['published'][str(p)]={'media_id':mid,'published_at':datetime.now(timezone.utc).isoformat()};s['next_part']=p+1;s['pending']=None;save(s)
     print('Published Part',p,'media ID:',mid)
 if __name__=='__main__':main()
