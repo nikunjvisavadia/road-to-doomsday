@@ -1,0 +1,177 @@
+
+name: Test AI Horde Image Provider
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-horde:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+
+    steps:
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install requests pillow
+
+      - name: Generate test image
+        run: |
+          python <<'PY'
+          import requests
+          import time
+          import base64
+          import io
+          from pathlib import Path
+          from PIL import Image
+
+          BASE = "https://aihorde.net/api/v2"
+
+          headers = {
+              "apikey": "0000000000",
+              "Client-Agent": "RoadToDoomsday:1.0",
+              "Content-Type": "application/json"
+          }
+
+          prompt = (
+              "Cinematic comic-book fan illustration, "
+              "a massive muscular green superhero "
+              "facing a giant monstrous opponent "
+              "in a destroyed city street at night, "
+              "dramatic lighting, dynamic composition, "
+              "high detail, vertical composition, "
+              "no text, no watermark"
+          )
+
+          payload = {
+              "prompt": prompt,
+              "params": {
+                  "width": 512,
+                  "height": 768,
+                  "steps": 20,
+                  "n": 1
+              },
+              "nsfw": False,
+              "censor_nsfw": True,
+              "r2": True,
+              "shared": False
+          }
+
+          print("Submitting AI Horde test request...")
+
+          response = requests.post(
+              BASE + "/generate/async",
+              headers=headers,
+              json=payload,
+              timeout=30
+          )
+
+          print("HTTP status:", response.status_code)
+          print("API response:", response.text[:1500])
+          response.raise_for_status()
+
+          job_id = response.json()["id"]
+
+          start = time.monotonic()
+
+          try:
+              while time.monotonic() - start < 540:
+
+                  response = requests.get(
+                      BASE + f"/generate/check/{job_id}",
+                      headers=headers,
+                      timeout=30
+                  )
+
+                  response.raise_for_status()
+                  status = response.json()
+
+                  print(
+                      "Elapsed:",
+                      int(time.monotonic() - start),
+                      "seconds",
+                      "Queue:", status.get("queue_position"),
+                      "Wait:", status.get("wait_time"),
+                      "Done:", status.get("done"),
+                      flush=True
+                  )
+
+                  if status.get("faulted"):
+                      raise RuntimeError("Generation faulted")
+
+                  if status.get("done"):
+                      break
+
+                  time.sleep(15)
+
+              else:
+                  raise RuntimeError("Generation timed out")
+
+              response = requests.get(
+                  BASE + f"/generate/status/{job_id}",
+                  headers=headers,
+                  timeout=30
+              )
+
+              response.raise_for_status()
+
+              generations = response.json()["generations"]
+
+              if not generations:
+                  raise RuntimeError("No image returned")
+
+              image_data = generations[0]["img"]
+
+              if image_data.startswith("https://"):
+                  image_response = requests.get(
+                      image_data,
+                      timeout=60
+                  )
+                  image_response.raise_for_status()
+                  raw = image_response.content
+              else:
+                  raw = base64.b64decode(image_data)
+
+              Path("output").mkdir(exist_ok=True)
+
+              with Image.open(io.BytesIO(raw)) as image:
+                  print("Image dimensions:", image.size)
+                  image.convert("RGB").save(
+                      "output/horde_test.jpg",
+                      quality=95
+                  )
+
+              print("Model:", generations[0].get("model"))
+
+              print(
+                  "Generation time:",
+                  round(time.monotonic() - start, 1),
+                  "seconds"
+              )
+
+              print("AI HORDE IMAGE TEST SUCCESS")
+
+          finally:
+              try:
+                  requests.delete(
+                      BASE + f"/generate/status/{job_id}",
+                      headers=headers,
+                      timeout=15
+                  )
+              except requests.RequestException:
+                  pass
+
+          PY
+
+      - name: Download generated image
+        uses: actions/upload-artifact@v6
+        with:
+          name: AI-Horde-Test
+          path: output/
+          retention-days: 3
+          if-no-files-found: error
