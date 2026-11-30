@@ -1,5 +1,5 @@
 
-name: Test AI Horde Image Provider
+name: Test AI Horde Premium Quality
 
 on:
   workflow_dispatch:
@@ -10,7 +10,7 @@ permissions:
 jobs:
   test-horde:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
 
     steps:
       - uses: actions/setup-python@v6
@@ -20,67 +20,256 @@ jobs:
       - name: Install dependencies
         run: pip install requests pillow
 
-      - name: Generate test image
+      - name: Generate high-quality cinematic image
+        env:
+          AI_HORDE_API_KEY: ${{ secrets.AI_HORDE_API_KEY }}
         run: |
           python <<'PY'
           import requests
           import time
           import base64
           import io
+          import os
+          import json
+
           from pathlib import Path
-          from PIL import Image
+          from PIL import Image, ImageOps
+
+          # =============================
+          # CONFIGURATION
+          # =============================
 
           BASE = "https://aihorde.net/api/v2"
 
+          API_KEY = (
+              os.environ.get("AI_HORDE_API_KEY")
+              or "0000000000"
+          )
+
+          PREFERRED_MODEL = "Juggernaut XL"
+
+          WIDTH = 768
+          HEIGHT = 1344
+          STEPS = 30
+          CFG_SCALE = 7
+
+          FINAL_WIDTH = 1080
+          FINAL_HEIGHT = 1920
+
+          MAX_WAIT = 900
+          POLL_INTERVAL = 15
+
           headers = {
-              "apikey": "0000000000",
-              "Client-Agent": "RoadToDoomsday:1.0",
+              "apikey": API_KEY,
+              "Client-Agent": (
+                  "RoadToDoomsday:1.1"
+              ),
               "Content-Type": "application/json"
           }
 
-          prompt = (
-              "Cinematic comic-book fan illustration, "
-              "a massive muscular green superhero "
-              "facing a giant monstrous opponent "
-              "in a destroyed city street at night, "
-              "dramatic lighting, dynamic composition, "
-              "high detail, vertical composition, "
-              "no text, no watermark"
+          Path("output").mkdir(exist_ok=True)
+
+          print("=" * 50)
+          print("ROAD TO DOOMSDAY - IMAGE QUALITY TEST")
+          print("Preferred model:", PREFERRED_MODEL)
+          print("Requested resolution:", WIDTH, HEIGHT)
+          print("Inference steps:", STEPS)
+          print("=" * 50, flush=True)
+
+          # =============================
+          # CHECK MODEL AVAILABILITY
+          # =============================
+
+          print("\nChecking available AI Horde models...")
+
+          response = requests.get(
+              BASE + "/status/models",
+              params={"type": "image"},
+              headers=headers,
+              timeout=30
           )
 
+          response.raise_for_status()
+
+          models = response.json()
+
+          Path("output/available_models.json").write_text(
+              json.dumps(models, indent=2)
+          )
+
+          selected = next(
+              (
+                  m for m in models
+                  if m.get("name", "").lower()
+                  == PREFERRED_MODEL.lower()
+                  and m.get("count", 0) > 0
+              ),
+              None
+          )
+
+          if not selected:
+
+              print("\nAvailable image models:")
+
+              for model in models:
+                  if model.get("count", 0) > 0:
+                      print(
+                          model.get("name"),
+                          "| Workers:",
+                          model.get("count")
+                      )
+
+              raise RuntimeError(
+                  "Juggernaut XL is not currently "
+                  "available. Check available_models.json "
+                  "and retry when a worker is online."
+              )
+
+          MODEL = selected["name"]
+
+          print("Selected model:", MODEL)
+          print("Online workers:", selected.get("count"))
+          print("Estimated queue time:", selected.get("eta"))
+
+          # =============================
+          # CINEMATIC POSITIVE PROMPT
+          # =============================
+
+          prompt = """
+          A cinematic superhero action scene featuring
+          two gigantic green muscular humanoid rivals
+          confronting each other in a devastated
+          New York City street at night.
+
+          The heroic character has deep green skin,
+          realistic muscular anatomy, short dark hair,
+          torn dark trousers, expressive angry face.
+
+          The monstrous opponent has olive-green skin,
+          prominent bone-like ridges along the spine,
+          frightening facial features and massive arms.
+
+          Both characters clearly visible in the frame,
+          standing apart and facing each other.
+
+          Epic wide-angle cinematic composition,
+          low camera angle, realistic anatomy,
+          detailed skin textures, volumetric lighting,
+          cinematic orange and teal color grading,
+          sparks, smoke, broken concrete,
+          damaged buildings, dramatic atmosphere.
+
+          Photorealistic cinematic concept art,
+          realistic proportions, premium visual effects,
+          highly detailed, sharp focus,
+          movie-poster quality, dynamic composition.
+
+          Vertical portrait framing, subjects centered,
+          sufficient space above and below the characters
+          for social media captions.
+
+          No text, no logos, no watermark.
+          """
+
+          prompt = " ".join(prompt.split())
+
+          # =============================
+          # NEGATIVE PROMPT
+          # =============================
+
+          negative_prompt = """
+          low quality, worst quality, blurry,
+          pixelated, low resolution, distorted face,
+          bad anatomy, deformed body,
+          disproportionate muscles, tiny head,
+          extra limbs, extra fingers, missing fingers,
+          duplicate characters, fused characters,
+          malformed hands, unnatural pose,
+          flat lighting, oversaturated colors,
+          cropped head, cropped feet,
+          childish cartoon, plastic texture,
+          watermark, signature, logo,
+          text, subtitles, letters, borders
+          """
+
+          negative_prompt = " ".join(
+              negative_prompt.split()
+          )
+
+          full_prompt = (
+              prompt + " ### " + negative_prompt
+          )
+
+          # =============================
+          # REQUEST PAYLOAD
+          # =============================
+
           payload = {
-              "prompt": prompt,
+              "prompt": full_prompt,
+              "models": [MODEL],
               "params": {
-                  "width": 512,
-                  "height": 768,
-                  "steps": 20,
+                  "width": WIDTH,
+                  "height": HEIGHT,
+                  "steps": STEPS,
+                  "cfg_scale": CFG_SCALE,
+                  "sampler_name": "k_dpmpp_2m",
+                  "karras": True,
+                  "seed": "20261218",
                   "n": 1
               },
               "nsfw": False,
               "censor_nsfw": True,
               "r2": True,
-              "shared": False
+              "shared": False,
+              "slow_workers": True,
+              "allow_downgrade": False
           }
 
-          print("Submitting AI Horde test request...")
+          # =============================
+          # SUBMIT GENERATION
+          # =============================
+
+          print("\nSubmitting generation request...")
 
           response = requests.post(
               BASE + "/generate/async",
               headers=headers,
               json=payload,
-              timeout=30
+              timeout=60
           )
 
           print("HTTP status:", response.status_code)
-          print("API response:", response.text[:1500])
-          response.raise_for_status()
 
-          job_id = response.json()["id"]
+          if not response.ok:
+
+              print(
+                  "API error:",
+                  response.text[:2000]
+              )
+
+              raise RuntimeError(
+                  "Image request rejected. Anonymous "
+                  "access may restrict resolution or "
+                  "generation steps."
+              )
+
+          submitted = response.json()
+
+          job_id = submitted["id"]
+
+          print("Job ID:", job_id)
+          print("Kudos:", submitted.get("kudos"))
 
           start = time.monotonic()
+          completed = False
 
           try:
-              while time.monotonic() - start < 540:
+
+              # =============================
+              # WAIT FOR GENERATION
+              # =============================
+
+              while time.monotonic() - start < MAX_WAIT:
 
                   response = requests.get(
                       BASE + f"/generate/check/{job_id}",
@@ -89,89 +278,210 @@ jobs:
                   )
 
                   response.raise_for_status()
+
                   status = response.json()
 
+                  elapsed = int(
+                      time.monotonic() - start
+                  )
+
                   print(
-                      "Elapsed:",
-                      int(time.monotonic() - start),
-                      "seconds",
-                      "Queue:", status.get("queue_position"),
-                      "Wait:", status.get("wait_time"),
-                      "Done:", status.get("done"),
+                      f"Elapsed: {elapsed}s",
+                      "| Queue:",
+                      status.get("queue_position"),
+                      "| ETA:",
+                      status.get("wait_time"),
+                      "| Done:",
+                      status.get("done"),
                       flush=True
                   )
 
                   if status.get("faulted"):
-                      raise RuntimeError("Generation faulted")
+                      raise RuntimeError(
+                          "AI Horde generation faulted"
+                      )
 
                   if status.get("done"):
                       break
 
-                  time.sleep(15)
+                  time.sleep(POLL_INTERVAL)
 
               else:
-                  raise RuntimeError("Generation timed out")
+
+                  raise RuntimeError(
+                      "Image generation exceeded "
+                      "the 15-minute limit"
+                  )
+
+              # =============================
+              # DOWNLOAD GENERATED IMAGE
+              # =============================
 
               response = requests.get(
                   BASE + f"/generate/status/{job_id}",
                   headers=headers,
-                  timeout=30
+                  timeout=60
               )
 
               response.raise_for_status()
 
-              generations = response.json()["generations"]
+              result = response.json()
+
+              generations = result.get(
+                  "generations", []
+              )
 
               if not generations:
-                  raise RuntimeError("No image returned")
+                  raise RuntimeError(
+                      "No generated image returned"
+                  )
 
-              image_data = generations[0]["img"]
+              generation = generations[0]
+
+              actual_model = generation.get("model")
+
+              if actual_model != MODEL:
+                  raise RuntimeError(
+                      f"Unexpected model: {actual_model}"
+                  )
+
+              if generation.get("censored"):
+                  raise RuntimeError(
+                      "Generated image was censored"
+                  )
+
+              if generation.get("state") not in (
+                  None, "ok"
+              ):
+                  raise RuntimeError(
+                      "Unexpected generation state"
+                  )
+
+              image_data = generation["img"]
 
               if image_data.startswith("https://"):
+
                   image_response = requests.get(
                       image_data,
                       timeout=60
                   )
+
                   image_response.raise_for_status()
+
                   raw = image_response.content
+
               else:
+
                   raw = base64.b64decode(image_data)
 
-              Path("output").mkdir(exist_ok=True)
+              # =============================
+              # SAVE NATIVE IMAGE
+              # =============================
 
-              with Image.open(io.BytesIO(raw)) as image:
-                  print("Image dimensions:", image.size)
-                  image.convert("RGB").save(
-                      "output/horde_test.jpg",
-                      quality=95
-                  )
+              with Image.open(io.BytesIO(raw)) as im:
 
-              print("Model:", generations[0].get("model"))
+                  image = im.convert("RGB")
 
-              print(
-                  "Generation time:",
-                  round(time.monotonic() - start, 1),
-                  "seconds"
+              native_size = image.size
+
+              image.save(
+                  "output/juggernaut_original.png"
               )
 
-              print("AI HORDE IMAGE TEST SUCCESS")
+              # =============================
+              # CREATE FULL HD REEL IMAGE
+              # =============================
+
+              final_image = ImageOps.fit(
+                  image,
+                  (FINAL_WIDTH, FINAL_HEIGHT),
+                  method=Image.Resampling.LANCZOS,
+                  centering=(0.5, 0.5)
+              )
+
+              final_image.save(
+                  "output/juggernaut_1080x1920.png"
+              )
+
+              final_image.save(
+                  "output/juggernaut_1080x1920.jpg",
+                  quality=98,
+                  subsampling=0
+              )
+
+              generation_time = round(
+                  time.monotonic() - start,
+                  1
+              )
+
+              # =============================
+              # SAVE TEST REPORT
+              # =============================
+
+              report = {
+                  "requested_model": MODEL,
+                  "actual_model": actual_model,
+                  "requested_width": WIDTH,
+                  "requested_height": HEIGHT,
+                  "native_width": native_size[0],
+                  "native_height": native_size[1],
+                  "final_width": FINAL_WIDTH,
+                  "final_height": FINAL_HEIGHT,
+                  "steps": STEPS,
+                  "cfg_scale": CFG_SCALE,
+                  "generation_seconds": generation_time,
+                  "seed": generation.get("seed"),
+                  "kudos": submitted.get("kudos"),
+                  "prompt": prompt,
+                  "negative_prompt": negative_prompt
+              }
+
+              Path("output/test_report.json").write_text(
+                  json.dumps(report, indent=2)
+              )
+
+              completed = True
+
+              print("\n" + "=" * 50)
+              print("IMAGE GENERATION SUCCESS")
+              print("Actual model:", actual_model)
+              print("Native resolution:", native_size)
+              print(
+                  "Final resolution:",
+                  FINAL_WIDTH,
+                  FINAL_HEIGHT
+              )
+              print(
+                  "Generation time:",
+                  generation_time,
+                  "seconds"
+              )
+              print("=" * 50, flush=True)
 
           finally:
-              try:
-                  requests.delete(
-                      BASE + f"/generate/status/{job_id}",
-                      headers=headers,
-                      timeout=15
-                  )
-              except requests.RequestException:
-                  pass
+
+              if not completed:
+
+                  try:
+
+                      requests.delete(
+                          BASE
+                          + f"/generate/status/{job_id}",
+                          headers=headers,
+                          timeout=15
+                      )
+
+                  except requests.RequestException:
+
+                      pass
 
           PY
 
-      - name: Download generated image
+      - name: Save generated images and report
+        if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: AI-Horde-Test
+          name: Juggernaut-XL-Quality-Test
           path: output/
           retention-days: 3
-          if-no-files-found: error
+          if-no-files-found: ignore
