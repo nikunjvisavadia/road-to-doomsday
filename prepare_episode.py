@@ -188,7 +188,7 @@ def horde_available(headers):
 
 def horde_wave(indices, cache, headers):
     """Submit at most five jobs, poll existing IDs, preserve each completed scene."""
-    active={}; failed=[]; deadline=time.monotonic()+1500
+    active={}; failed=[]; deadline=time.monotonic()+1800
     try:
         for i in indices:
             payload={'prompt':cache['prompts'][i]+' '+STYLE+' ### '+NEGATIVE,'models':[MODEL],
