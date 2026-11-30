@@ -1,3 +1,4 @@
+
 name: Road to Doomsday V7.3.4 Auto Publish
 on:
   workflow_dispatch:
@@ -18,17 +19,21 @@ on:
         description: Force fresh generation and publish next episode (ignore existing video and scene cache)
         type: boolean
         default: false
+
 permissions:
   contents: write
   actions: read
+
 concurrency:
   group: instagram-publishing
   cancel-in-progress: false
+
 jobs:
   publish:
     if: github.ref == 'refs/heads/main' && (inputs.force_fresh || inputs.render_test || !inputs.publish || vars.AUTO_PUBLISH == 'true')
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
+
     env:
       GH_TOKEN: ${{ github.token }}
       IG_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
@@ -43,13 +48,16 @@ jobs:
       REQUESTED_PUBLISH: ${{ inputs.publish }}
       AUTO_ENABLED: ${{ vars.AUTO_PUBLISH }}
       ONNX_PROVIDER: CPUExecutionProvider
+
     steps:
       - uses: actions/checkout@v5
         with:
           ref: main
+
       - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
+
       - name: Check schedule and publication state
         id: gate
         run: |
@@ -77,6 +85,7 @@ jobs:
           if [ "$RENDER_TEST" != 'true' ]; then
             python auto_publish.py --check
           fi
+
       - name: Restore episode image and prompt cache
         if: steps.gate.outputs.ready == 'true' && !inputs.force_fresh
         id: scene_cache
@@ -88,7 +97,9 @@ jobs:
           key: v73-scenes-${{ steps.gate.outputs.part }}-${{ hashFiles('episodes.json', 'prepare_episode.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             v73-scenes-${{ steps.gate.outputs.part }}-${{ hashFiles('episodes.json', 'prepare_episode.py') }}-
+            v73-scenes-${{ steps.gate.outputs.part }}-af9a8291c7c9706e2c2bb7576871d99f9a743a5f8381e3c1d35720fd7ab3f3ae-
             ${{ steps.gate.outputs.part == '5' && 'v73-scenes-5-0cb200c3b466ccdf7ad43295caa0664a796c3bf971d46fa96aa6bb0be5d6ca9a-' || 'v731-no-legacy-cache-' }}
+
       - name: Restore today's FLUX quota marker
         if: steps.gate.outputs.ready == 'true'
         id: quota_cache
@@ -96,6 +107,7 @@ jobs:
         with:
           path: .ai-cache/flux-quota.json
           key: v73-flux-quota-${{ steps.gate.outputs.day }}
+
       - name: Install tools
         if: steps.gate.outputs.ready == 'true'
         run: |
@@ -107,6 +119,7 @@ jobs:
           curl -fL --retry 2 https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/voices-v1.0.bin -o models/voices.bin
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
       - name: Render-only ten-image test
         id: render_test
         if: steps.gate.outputs.ready == 'true' && inputs.render_test
@@ -142,10 +155,12 @@ jobs:
           assert any(s['codec_type']=='audio' for s in d['streams'])
           print('RENDER TEST PASSED:',vpath,d['format']['duration'],'seconds; no Reel published')
           PY
+
       - name: Process next episode
         id: process
         if: steps.gate.outputs.ready == 'true' && !inputs.render_test
         run: python auto_publish.py
+
       - name: Save partial or completed image cache
         if: always() && !cancelled() && steps.gate.outputs.ready == 'true' && (inputs.render_test || steps.process.outcome != 'success') && hashFiles('work/generation_cache.json') != ''
         continue-on-error: true
@@ -155,6 +170,7 @@ jobs:
             work/generation_cache.json
             work/scene_*.jpg
           key: v73-scenes-${{ steps.gate.outputs.part }}-${{ hashFiles('episodes.json', 'prepare_episode.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
+
       - name: Save daily FLUX quota marker
         if: always() && !cancelled() && steps.gate.outputs.ready == 'true' && steps.quota_cache.outputs.cache-hit != 'true' && hashFiles('.ai-cache/flux-quota.json') != ''
         continue-on-error: true
@@ -162,6 +178,7 @@ jobs:
         with:
           path: .ai-cache/flux-quota.json
           key: v73-flux-quota-${{ steps.gate.outputs.day }}
+
       - name: Save verified render for reuse by publisher
         if: steps.render_test.outcome == 'success'
         uses: actions/upload-artifact@v6
@@ -171,6 +188,7 @@ jobs:
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
+
       - name: Save ten scene images for review
         if: steps.render_test.outcome == 'success'
         uses: actions/upload-artifact@v6
@@ -179,6 +197,7 @@ jobs:
           path: work/scene_*.jpg
           if-no-files-found: error
           retention-days: 3
+
       - name: Preserve production or diagnostic output
         if: always() && !cancelled() && steps.gate.outputs.ready == 'true' && steps.render_test.outcome != 'success'
         uses: actions/upload-artifact@v6
