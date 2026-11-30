@@ -97,7 +97,30 @@ def main():
     u=urlparse(uri)
     if u.scheme!='https' or u.hostname!='rupload.facebook.com': raise RuntimeError('Unexpected upload host')
     r=requests.post(uri,headers={'Authorization':'OAuth '+TOKEN,'offset':'0','file_size':str(video.stat().st_size),'Content-Type':'application/octet-stream'},data=video.read_bytes(),timeout=120)
-    if not r.ok or r.json().get('success') is not True: raise RuntimeError('Upload failed')
+    # V7.3.2: expose the actual Meta upload response without exposing credentials.
+    print("========== META UPLOAD RESPONSE ==========", flush=True)
+    print("Container ID:", cid, flush=True)
+    print("Video file:", video.name, flush=True)
+    print("Video size:", video.stat().st_size, "bytes", flush=True)
+    print("HTTP status:", r.status_code, flush=True)
+    print("Content-Type:", r.headers.get("Content-Type"), flush=True)
+    print("Meta request ID:", r.headers.get("x-fb-request-id"), flush=True)
+    print("Meta trace ID:", r.headers.get("x-fb-trace-id"), flush=True)
+    safe_response = r.text.replace(TOKEN, "[REDACTED]")
+    print("API response:", safe_response[:4000], flush=True)
+    try:
+        upload_result = r.json()
+    except ValueError:
+        upload_result = {}
+    if not r.ok or not isinstance(upload_result, dict) or upload_result.get("success") is not True:
+        try:
+            container_info = api(f"{cid}?fields=status_code,status")
+            print("Container details:", json.dumps(container_info).replace(TOKEN, "[REDACTED]"), flush=True)
+        except Exception as exc:
+            print("Container status check failed:", type(exc).__name__, flush=True)
+        raise RuntimeError(f"Meta video upload failed. HTTP {r.status_code}. Review API response above.")
+    print("Meta video upload successful", flush=True)
+    print("==========================================", flush=True)
     for _ in range(30):
         status=api(f'{cid}?fields=status_code')['status_code'];print('Container status:',status,flush=True)
         if status=='FINISHED':break
