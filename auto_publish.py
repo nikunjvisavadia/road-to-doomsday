@@ -51,7 +51,7 @@ def eligible(s,p,items):
     posted=timestamp(matches[0]['timestamp'])
     if previous.get('published_at'):
         posted=max(posted,timestamp(previous['published_at']))
-    due=posted+timedelta(hours=2)
+    due=posted+timedelta(minutes=90)
     print('Previous publication:',posted.isoformat(),'Next eligible UTC:',due.isoformat(),flush=True)
     return datetime.now(timezone.utc)>=due
 
@@ -125,7 +125,7 @@ def main():
         s['published'][str(p)]={'media_id':found[0]['id'],'permalink':found[0].get('permalink'),'published_at':found[0]['timestamp']};s['next_part']=p+1;s['pending']=None;save(s);print('Reconciled existing post; no new post');return
     if s.get('pending'): raise RuntimeError('Unresolved publish attempt. Inspect Instagram and container; do not blindly clear journal.')
     due=eligible(s,p,items)
-    if not due: print('Not due: two-hour buffer active');gate_result(False);return
+    if not due: print('Not due: 90-minute buffer active');gate_result(False);return
     if not public: print('Preview: eligible; no publication or generation');gate_result(False);return
     if gate: print('Eligible for production');gate_result(True);return
     Path('output').mkdir(exist_ok=True)
