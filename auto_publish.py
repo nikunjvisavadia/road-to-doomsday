@@ -1,4 +1,4 @@
-"""One ordered episode per run. Persistent journal in repository; fail closed on ambiguous publishing."""
+"""V7.3.4: V7.3.3 upload compatibility plus optional fresh generation."""
 import os,json,time,re,subprocess,zipfile,io,sys,hashlib
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -59,6 +59,55 @@ def gate_result(ready):
     if os.environ.get('GITHUB_OUTPUT'):
         with open(os.environ['GITHUB_OUTPUT'],'a') as f: f.write('ready='+str(ready).lower()+'\n')
 
+def normalize_for_instagram(video):
+    """Make a separate upload copy; never overwrite the validated render."""
+    target=Path('work') / (video.stem + '_instagram.mp4')
+    target.parent.mkdir(exist_ok=True)
+    original_duration=float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1',str(video)],text=True))
+    subprocess.run([
+        'ffmpeg','-y','-loglevel','error','-i',str(video),
+        '-map','0:v:0','-map','0:a:0',
+        '-vf','scale=1080:1920:in_range=auto:out_range=tv,setsar=1,format=yuv420p',
+        '-c:v','libx264','-preset','veryfast','-profile:v','high','-level:v','4.0',
+        '-crf','21','-maxrate','8M','-bufsize','16M','-r','30',
+        '-g','60','-keyint_min','30','-flags','+cgop','-x264-params','open-gop=0',
+        '-pix_fmt','yuv420p','-color_range','tv','-threads','2',
+        '-c:a','aac','-b:a','112k','-ar','48000','-ac','2',
+        '-movflags','+faststart','-map_metadata','-1',
+        str(target)
+    ],check=True)
+    d=json.loads(subprocess.check_output([
+        'ffprobe','-v','error','-show_streams','-show_format','-of','json',str(target)
+    ]))
+    v=next(x for x in d['streams'] if x['codec_type']=='video')
+    a=next(x for x in d['streams'] if x['codec_type']=='audio')
+    duration=float(d['format']['duration'])
+    if (v['width'],v['height'])!=(1080,1920) or v['codec_name']!='h264' or v['pix_fmt']!='yuv420p' or v['avg_frame_rate']!='30/1' or a['codec_name']!='aac' or int(a['sample_rate'])!=48000 or a['channels']!=2 or not 0<int(a.get('bit_rate',0))<=128000 or not 3<=duration<=60 or abs(duration-original_duration)>0.15 or abs(float(v['duration'])-float(a['duration']))>0.15:
+        raise RuntimeError('Instagram upload copy failed format validation')
+    print('Instagram upload copy:',target.name,'video:',v['pix_fmt'],'audio bitrate:',a['bit_rate'],'duration:',duration,'bytes:',target.stat().st_size,flush=True)
+    return target
+
+
+def wait_for_container(cid, *, attempts=6, interval=60):
+    """Only FINISHED permits publishing. Never retry media_publish blindly."""
+    for i in range(attempts):
+        try:
+            info=api(f'{cid}?fields=status_code,status')
+        except (requests.RequestException, RuntimeError, ValueError) as exc:
+            print('Container status request failed:',type(exc).__name__,flush=True)
+            if i+1==attempts: raise
+        else:
+            status=info.get('status_code')
+            print('Container status:',status,str(info.get('status','')).replace(TOKEN,'[REDACTED]'),flush=True)
+            if status=='FINISHED': return
+            if status in ('ERROR','EXPIRED','PUBLISHED'):
+                raise RuntimeError(f'Container {cid} reached {status}; no publish attempted')
+            if status!='IN_PROGRESS':
+                raise RuntimeError(f'Unexpected status for container {cid}; no publish attempted')
+        if i+1<attempts: time.sleep(interval)
+    raise RuntimeError(f'Container {cid} not ready after polling; no publish attempted')
+
+
 def main():
     gate='--check' in sys.argv
     public=os.environ.get('PUBLISH','false')=='true'
@@ -80,9 +129,20 @@ def main():
     if not public: print('Preview: eligible; no publication or generation');gate_result(False);return
     if gate: print('Eligible for production');gate_result(True);return
     Path('output').mkdir(exist_ok=True)
-    if not artifact(p):
+    fresh=os.environ.get('FORCE_FRESH','false')=='true'
+    if fresh:
+        print(f'FORCE FRESH: Part {p}; bypassing prior video artifact and local scene cache',flush=True)
+        work=Path('work')
+        (work/'generation_cache.json').unlink(missing_ok=True)
+        for image in work.glob('scene_*.jpg'):
+            image.unlink()
+    if fresh or not artifact(p):
         print(f'Generating new Part {p}',flush=True)
-        e=dict(os.environ,PART=str(p));subprocess.run(['python','prepare_episode.py'],env=e,check=True);subprocess.run(['python','render_reel_v3.py'],env=e,check=True)
+        e=dict(os.environ,PART=str(p))
+        if fresh:
+            e.update(REUSE_ONLY='false',IMAGE_PROVIDER='auto')
+        subprocess.run(['python','prepare_episode.py'],env=e,check=True)
+        subprocess.run(['python','render_reel_v3.py'],env=e,check=True)
     else: print(f'Reusing artifact for Part {p}',flush=True)
     approved=next(x for x in json.loads(Path('episodes.json').read_text(encoding='utf-8-sig')) if x['part']==p)
     meta=json.loads(Path('output/episode.json').read_text());caption=Path('output/caption.txt').read_text().strip();video=Path(f'output/Part_{p:03d}.mp4')
@@ -92,41 +152,35 @@ def main():
     if report.get('renderer_version')!='7.3.1' or report.get('part')!=p or report.get('narration_sha256')!=hashlib.sha256(approved['narration'].encode()).hexdigest() or report.get('video_sha256')!=hashlib.sha256(video.read_bytes()).hexdigest() or [w['word'] for w in aligned]!=approved['narration'].split(): raise RuntimeError('V7.3.1 render validation failed')
     d=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_streams','-show_format','-of','json',str(video)]));v=next(x for x in d['streams'] if x['codec_type']=='video')
     if (v['width'],v['height'])!=(1080,1920) or not 0<float(d['format']['duration'])<=60 or not any(x['codec_type']=='audio' for x in d['streams']): raise RuntimeError('Video validation failed')
+    upload_video=normalize_for_instagram(video)
     c=api(f'{ACCOUNT}/media',{'media_type':'REELS','upload_type':'resumable','caption':caption,'share_to_feed':'true'});cid=str(c['id']);uri=c.get('uri',f'https://rupload.facebook.com/ig-api-upload/v26.0/{cid}')
     from urllib.parse import urlparse
     u=urlparse(uri)
-    if u.scheme!='https' or u.hostname!='rupload.facebook.com': raise RuntimeError('Unexpected upload host')
-    r=requests.post(uri,headers={'Authorization':'OAuth '+TOKEN,'offset':'0','file_size':str(video.stat().st_size),'Content-Type':'application/octet-stream'},data=video.read_bytes(),timeout=120)
-    # V7.3.2: expose the actual Meta upload response without exposing credentials.
-    print("========== META UPLOAD RESPONSE ==========", flush=True)
-    print("Container ID:", cid, flush=True)
-    print("Video file:", video.name, flush=True)
-    print("Video size:", video.stat().st_size, "bytes", flush=True)
-    print("HTTP status:", r.status_code, flush=True)
-    print("Content-Type:", r.headers.get("Content-Type"), flush=True)
-    print("Meta request ID:", r.headers.get("x-fb-request-id"), flush=True)
-    print("Meta trace ID:", r.headers.get("x-fb-trace-id"), flush=True)
-    safe_response = r.text.replace(TOKEN, "[REDACTED]")
-    print("API response:", safe_response[:4000], flush=True)
+    if u.scheme!='https' or u.hostname!='rupload.facebook.com' or u.username or u.password or u.port not in (None,443): raise RuntimeError('Unexpected upload host')
+    print('Container ID:',cid,flush=True)
+    upload_confirmed=False
     try:
-        upload_result = r.json()
-    except ValueError:
-        upload_result = {}
-    if not r.ok or not isinstance(upload_result, dict) or upload_result.get("success") is not True:
-        try:
-            container_info = api(f"{cid}?fields=status_code,status")
-            print("Container details:", json.dumps(container_info).replace(TOKEN, "[REDACTED]"), flush=True)
-        except Exception as exc:
-            print("Container status check failed:", type(exc).__name__, flush=True)
-        raise RuntimeError(f"Meta video upload failed. HTTP {r.status_code}. Review API response above.")
-    print("Meta video upload successful", flush=True)
-    print("==========================================", flush=True)
-    for _ in range(30):
-        status=api(f'{cid}?fields=status_code')['status_code'];print('Container status:',status,flush=True)
-        if status=='FINISHED':break
-        if status in ('ERROR','EXPIRED','PUBLISHED'):raise RuntimeError('Unexpected container state')
-        time.sleep(10)
-    else:raise RuntimeError('Processing timeout')
+        with upload_video.open('rb') as stream:
+            r=requests.post(uri,headers={'Authorization':'OAuth '+TOKEN,'offset':'0','file_size':str(upload_video.stat().st_size),'Content-Type':'application/octet-stream'},data=stream,timeout=(20,180),allow_redirects=False)
+        print('========== META UPLOAD RESPONSE ==========',flush=True)
+        print('HTTP status:',r.status_code,flush=True)
+        print('API response:',r.text.replace(TOKEN,'[REDACTED]')[:4000],flush=True)
+        try: result=r.json()
+        except ValueError: result={}
+        upload_confirmed=r.ok and isinstance(result,dict) and result.get('success') is True
+        if not upload_confirmed:
+            info=result.get('debug_info',{}) if isinstance(result,dict) else {}
+            processing_error=isinstance(info,dict) and info.get('type')=='ProcessingFailedError'
+            if not processing_error and r.status_code not in (408,429,500,502,503,504) and not r.ok:
+                raise RuntimeError(f'Meta upload rejected: HTTP {r.status_code}; no publish attempted')
+    except (requests.Timeout,requests.ConnectionError) as exc:
+        print('Upload response uncertain:',type(exc).__name__,flush=True)
+    if not upload_confirmed:
+        print('Upload not acknowledged. Checking existing container; no duplicate upload.',flush=True)
+    wait_for_container(cid)
+    # Recheck account feed before creating the irreversible public post.
+    if matching(recent(),p):
+        raise RuntimeError('Part appeared during processing; reconcile on next run, no publish attempted')
     # Journal must be successfully pushed BEFORE irreversible publish.
     s['pending']={'part':p,'container_id':cid};save(s)
     post=api(f'{ACCOUNT}/media_publish',{'creation_id':cid});mid=str(post['id'])
