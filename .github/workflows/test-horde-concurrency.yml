@@ -1,0 +1,646 @@
+
+name: Test AI Horde - 5 Concurrent Images
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: horde-concurrency-benchmark
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install requests pillow
+
+      - name: Test 5 concurrent image generations
+        env:
+          AI_HORDE_API_KEY: ${{ secrets.AI_HORDE_API_KEY }}
+        run: |
+          python <<'PY'
+          import requests
+          import time
+          import base64
+          import io
+          import os
+          import json
+
+          from pathlib import Path
+          from PIL import Image, ImageOps
+
+          # ============================
+          # CONFIGURATION
+          # ============================
+
+          BASE = "https://aihorde.net/api/v2"
+
+          API_KEY = (
+              os.environ.get("AI_HORDE_API_KEY")
+              or "0000000000"
+          )
+
+          MODEL = "Juggernaut XL"
+
+          WIDTH = 768
+          HEIGHT = 1344
+
+          FINAL_WIDTH = 1080
+          FINAL_HEIGHT = 1920
+
+          STEPS = 30
+          CFG_SCALE = 7
+
+          MAX_WAIT = 900
+          POLL_INTERVAL = 15
+          SUBMIT_DELAY = 1.2
+
+          HEADERS = {
+              "apikey": API_KEY,
+              "Client-Agent": "RoadToDoomsday:1.2",
+              "Content-Type": "application/json"
+          }
+
+          OUTPUT = Path("output")
+          OUTPUT.mkdir(exist_ok=True)
+
+          # ============================
+          # FIVE DIFFERENT SCENES
+          # ============================
+
+          SCENES = [
+              {
+                  "name": "01_Hulk",
+                  "prompt": (
+                      "Hulk, massive muscular green skin, "
+                      "short dark hair, torn dark trousers, "
+                      "standing in a destroyed Harlem street, "
+                      "2008 superhero movie atmosphere, "
+                      "smoke and broken concrete"
+                  )
+              },
+              {
+                  "name": "02_Iron_Man",
+                  "prompt": (
+                      "Iron Man in red and gold Mark III "
+                      "metallic armor, glowing circular chest "
+                      "arc reactor, flying above a modern city "
+                      "at sunset, dramatic exhaust trails"
+                  )
+              },
+              {
+                  "name": "03_Thor",
+                  "prompt": (
+                      "Thor, long blond hair, silver Asgardian "
+                      "armor, flowing red cape, holding Mjolnir "
+                      "on a mountain during a violent "
+                      "lightning storm"
+                  )
+              },
+              {
+                  "name": "04_Captain_America",
+                  "prompt": (
+                      "Captain America wearing a World War II "
+                      "era blue military superhero uniform, "
+                      "holding a circular red white and blue "
+                      "shield in a battlefield, dramatic smoke"
+                  )
+              },
+              {
+                  "name": "05_Thanos",
+                  "prompt": (
+                      "Thanos, gigantic purple-skinned "
+                      "alien warlord, prominent ridged chin, "
+                      "gold armor, wearing a golden Infinity "
+                      "Gauntlet, standing on a ruined alien planet"
+                  )
+              }
+          ]
+
+          STYLE = (
+              ", cinematic photorealistic concept art, "
+              "realistic anatomy, detailed skin and materials, "
+              "volumetric lighting, dramatic color grading, "
+              "sharp focus, realistic proportions, "
+              "premium movie-poster quality, "
+              "vertical portrait composition, "
+              "no text, no watermark"
+          )
+
+          NEGATIVE = (
+              "low quality, blurry, distorted face, "
+              "bad anatomy, extra limbs, missing fingers, "
+              "deformed hands, duplicate character, "
+              "tiny head, disproportionate muscles, "
+              "cartoon, plastic texture, flat lighting, "
+              "watermark, signature, text, subtitles"
+          )
+
+          # ============================
+          # CHECK MODEL AVAILABILITY
+          # ============================
+
+          response = requests.get(
+              BASE + "/status/models",
+              params={"type": "image"},
+              headers=HEADERS,
+              timeout=30
+          )
+
+          response.raise_for_status()
+
+          models = response.json()
+
+          selected = next(
+              (
+                  model for model in models
+                  if model.get("name", "").lower()
+                  == MODEL.lower()
+                  and model.get("count", 0) > 0
+              ),
+              None
+          )
+
+          if not selected:
+              raise RuntimeError(
+                  "Juggernaut XL is not currently available"
+              )
+
+          MODEL = selected["name"]
+
+          print("=" * 60)
+          print("AI HORDE CONCURRENCY BENCHMARK")
+          print("Model:", MODEL)
+          print("Online workers:", selected.get("count"))
+          print("Target concurrent requests: 5")
+          print("Resolution:", WIDTH, HEIGHT)
+          print("Inference steps:", STEPS)
+          print("Using anonymous key:",
+                API_KEY == "0000000000")
+          print("=" * 60, flush=True)
+
+          # ============================
+          # BENCHMARK STATE
+          # ============================
+
+          results = []
+          active = {}
+          start = time.monotonic()
+          submission_blocked = False
+          accepted_count = 0
+          peak_pending_observed = 0
+
+          # ============================
+          # SUBMIT FIVE REQUESTS
+          # ============================
+
+          try:
+
+              for index, scene in enumerate(SCENES):
+
+                  result = {
+                      "scene": scene["name"],
+                      "status": "not_submitted"
+                  }
+
+                  results.append(result)
+
+                  if submission_blocked:
+                      continue
+
+                  payload = {
+                      "prompt": (
+                          scene["prompt"]
+                          + STYLE
+                          + " ### "
+                          + NEGATIVE
+                      ),
+                      "models": [MODEL],
+                      "params": {
+                          "width": WIDTH,
+                          "height": HEIGHT,
+                          "steps": STEPS,
+                          "cfg_scale": CFG_SCALE,
+                          "sampler_name": "k_dpmpp_2m",
+                          "karras": True,
+                          "seed": str(20261218 + index),
+                          "n": 1
+                      },
+                      "nsfw": False,
+                      "censor_nsfw": True,
+                      "r2": True,
+                      "shared": False,
+                      "slow_workers": True,
+                      "allow_downgrade": False
+                  }
+
+                  submitted_at = time.monotonic()
+
+                  print(
+                      f"[SUBMIT] {scene['name']}",
+                      flush=True
+                  )
+
+                  try:
+
+                      response = requests.post(
+                          BASE + "/generate/async",
+                          headers=HEADERS,
+                          json=payload,
+                          timeout=30
+                      )
+
+                      result["http_status"] = (
+                          response.status_code
+                      )
+
+                      if not response.ok:
+
+                          result["status"] = "rejected"
+
+                          result["error"] = (
+                              response.text[:1500]
+                              .replace(API_KEY, "[REDACTED]")
+                          )
+
+                          print(
+                              "[REJECTED]",
+                              scene["name"],
+                              response.status_code,
+                              result["error"],
+                              flush=True
+                          )
+
+                          if response.status_code in (
+                              401, 403, 429
+                          ):
+                              submission_blocked = True
+
+                          continue
+
+                      data = response.json()
+                      job_id = data["id"]
+
+                      result["status"] = "accepted"
+                      result["job_id"] = job_id
+                      result["kudos"] = data.get("kudos")
+
+                      active[job_id] = (
+                          result, submitted_at
+                      )
+
+                      accepted_count += 1
+
+                      print(
+                          "[ACCEPTED]",
+                          scene["name"],
+                          "| Job:", job_id,
+                          "| Outstanding:", len(active),
+                          flush=True
+                      )
+
+                  except Exception as exc:
+
+                      result["status"] = "submission_error"
+                      result["error"] = type(exc).__name__
+
+                      print(
+                          "[SUBMISSION ERROR]",
+                          scene["name"],
+                          type(exc).__name__,
+                          flush=True
+                      )
+
+                  finally:
+
+                      time.sleep(SUBMIT_DELAY)
+
+              print("\nAll submissions attempted.")
+              print("Accepted requests:", accepted_count)
+
+              # ============================
+              # POLL ALL ACCEPTED JOBS
+              # ============================
+
+              deadline = time.monotonic() + MAX_WAIT
+
+              while active and time.monotonic() < deadline:
+
+                  pending_this_cycle = 0
+
+                  for job_id in list(active):
+
+                      if time.monotonic() >= deadline:
+                          break
+
+                      result, submitted_at = active[job_id]
+                      name = result["scene"]
+
+                      try:
+
+                          response = requests.get(
+                              BASE + f"/generate/check/{job_id}",
+                              headers=HEADERS,
+                              timeout=15
+                          )
+
+                          response.raise_for_status()
+                          status = response.json()
+
+                      except requests.RequestException as exc:
+
+                          result["last_poll_error"] = (
+                              type(exc).__name__
+                          )
+
+                          print(
+                              "[POLL ERROR]", name,
+                              type(exc).__name__,
+                              flush=True
+                          )
+
+                          continue
+
+                      elapsed = round(
+                          time.monotonic() - submitted_at,
+                          1
+                      )
+
+                      print(
+                          f"[STATUS] {name}",
+                          "| Elapsed:", elapsed,
+                          "| Queue:",
+                          status.get("queue_position"),
+                          "| ETA:", status.get("wait_time"),
+                          "| Done:", status.get("done"),
+                          flush=True
+                      )
+
+                      if status.get("faulted"):
+
+                          result["status"] = "faulted"
+                          result["elapsed_seconds"] = elapsed
+
+                          active.pop(job_id)
+
+                          continue
+
+                      if not status.get("done"):
+
+                          pending_this_cycle += 1
+                          continue
+
+                      # ============================
+                      # DOWNLOAD COMPLETED IMAGE
+                      # ============================
+
+                      try:
+
+                          response = requests.get(
+                              BASE + f"/generate/status/{job_id}",
+                              headers=HEADERS,
+                              timeout=30
+                          )
+
+                          response.raise_for_status()
+
+                          generation = (
+                              response.json()["generations"][0]
+                          )
+
+                          actual_model = generation.get("model")
+
+                          if actual_model != MODEL:
+
+                              raise ValueError(
+                                  "Unexpected model"
+                              )
+
+                          if (
+                              generation.get("censored")
+                              or generation.get("state")
+                              not in (None, "ok")
+                          ):
+
+                              raise ValueError(
+                                  "Invalid generation state"
+                              )
+
+                          image_data = generation["img"]
+
+                          if image_data.startswith("https://"):
+
+                              image_response = requests.get(
+                                  image_data,
+                                  timeout=30
+                              )
+
+                              image_response.raise_for_status()
+                              raw = image_response.content
+
+                          else:
+
+                              raw = base64.b64decode(image_data)
+
+                          with Image.open(
+                              io.BytesIO(raw)
+                          ) as image:
+
+                              image = image.convert("RGB")
+
+                          native_size = image.size
+
+                          image.save(
+                              OUTPUT / f"{name}_original.png"
+                          )
+
+                          final_image = ImageOps.fit(
+                              image,
+                              (FINAL_WIDTH, FINAL_HEIGHT),
+                              method=Image.Resampling.LANCZOS
+                          )
+
+                          final_image.save(
+                              OUTPUT / f"{name}_1080x1920.jpg",
+                              quality=98,
+                              subsampling=0
+                          )
+
+                          elapsed = round(
+                              time.monotonic() - submitted_at,
+                              1
+                          )
+
+                          result.update({
+                              "status": (
+                                  "success"
+                                  if native_size == (WIDTH, HEIGHT)
+                                  else "resolution_mismatch"
+                              ),
+                              "actual_model": actual_model,
+                              "native_resolution": list(native_size),
+                              "final_resolution": [
+                                  FINAL_WIDTH, FINAL_HEIGHT
+                              ],
+                              "elapsed_seconds": elapsed
+                          })
+
+                          print(
+                              "[COMPLETED]",
+                              name,
+                              "| Resolution:", native_size,
+                              "| Time:", elapsed, "seconds",
+                              flush=True
+                          )
+
+                          active.pop(job_id)
+
+                      except requests.RequestException as exc:
+
+                          # Keep the existing job ID and
+                          # retry retrieval, not generation.
+
+                          result["last_download_error"] = (
+                              type(exc).__name__
+                          )
+
+                          continue
+
+                      except Exception as exc:
+
+                          result["status"] = "invalid_result"
+                          result["error"] = type(exc).__name__
+
+                          active.pop(job_id)
+
+                  peak_pending_observed = max(
+                      peak_pending_observed,
+                      pending_this_cycle
+                  )
+
+                  if active:
+                      time.sleep(POLL_INTERVAL)
+
+          finally:
+
+              # Cancel any unfinished requests so that
+              # abandoned jobs do not remain queued.
+
+              for job_id, (result, _) in list(active.items()):
+
+                  result["status"] = "timeout"
+
+                  try:
+
+                      response = requests.delete(
+                          BASE + f"/generate/status/{job_id}",
+                          headers=HEADERS,
+                          timeout=10
+                      )
+
+                      result["cancel_http_status"] = (
+                          response.status_code
+                      )
+
+                  except requests.RequestException:
+
+                      result["cancel_failed"] = True
+
+              # ============================
+              # FINAL BENCHMARK REPORT
+              # ============================
+
+              total_seconds = round(
+                  time.monotonic() - start,
+                  1
+              )
+
+              successful = [
+                  r for r in results
+                  if r["status"] == "success"
+              ]
+
+              success_count = len(successful)
+
+              baseline_seconds = 231.5
+
+              report = {
+                  "model": MODEL,
+                  "target_requests": 5,
+                  "accepted_requests": accepted_count,
+                  "peak_pending_observed": peak_pending_observed,
+                  "successful_images": success_count,
+                  "unsuccessful_images": 5 - success_count,
+                  "success_rate_percent": success_count * 20,
+                  "total_wall_seconds": total_seconds,
+                  "total_wall_minutes": round(total_seconds / 60, 2),
+                  "previous_single_image_seconds": baseline_seconds,
+                  "estimated_sequential_baseline_seconds": (
+                      baseline_seconds * 5
+                  ),
+                  "results": results
+              }
+
+              if success_count == 5 and total_seconds > 0:
+
+                  report["estimated_speedup"] = round(
+                      baseline_seconds * 5 / total_seconds,
+                      2
+                  )
+
+              (OUTPUT / "benchmark_report.json").write_text(
+                  json.dumps(report, indent=2)
+              )
+
+              print("\n" + "=" * 60)
+              print("FINAL BENCHMARK RESULTS")
+              print("=" * 60)
+
+              for result in results:
+
+                  print(
+                      result["scene"],
+                      "|", result["status"],
+                      "| Time:",
+                      result.get("elapsed_seconds", "N/A")
+                  )
+
+              print("Accepted:", accepted_count, "/ 5")
+              print("Successful:", success_count, "/ 5")
+              print("Total time:", total_seconds, "seconds")
+              print(
+                  "Estimated speedup:",
+                  report.get("estimated_speedup", "N/A")
+              )
+
+              print("=" * 60, flush=True)
+
+          if success_count != 5:
+
+              raise SystemExit(
+                  "BENCHMARK FAILED: Fewer than five "
+                  "full-quality images completed"
+              )
+
+          print("BENCHMARK PASSED: All five images completed.")
+
+          PY
+
+      - name: Preserve images and benchmark report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: Horde-5-Concurrent-Benchmark
+          path: output/
+          retention-days: 3
+          if-no-files-found: ignore
