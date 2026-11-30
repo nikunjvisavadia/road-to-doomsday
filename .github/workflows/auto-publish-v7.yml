@@ -1,4 +1,4 @@
-name: Road to Doomsday V7.3 Auto Publish
+name: Road to Doomsday V7.3.1 Auto Publish
 on:
   workflow_dispatch:
     inputs:
@@ -10,6 +10,10 @@ on:
         description: Render next episode using Horde only; no Instagram calls or publication (requires AUTO_PUBLISH=false)
         type: boolean
         default: false
+      reuse_only:
+        description: Render test only - reuse existing images; fail without new AI requests if cache missing
+        type: boolean
+        default: true
 permissions:
   contents: write
   actions: read
@@ -77,6 +81,7 @@ jobs:
           key: v73-scenes-${{ steps.gate.outputs.part }}-${{ hashFiles('episodes.json', 'prepare_episode.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             v73-scenes-${{ steps.gate.outputs.part }}-${{ hashFiles('episodes.json', 'prepare_episode.py') }}-
+            ${{ steps.gate.outputs.part == '5' && 'v73-scenes-5-0cb200c3b466ccdf7ad43295caa0664a796c3bf971d46fa96aa6bb0be5d6ca9a-' || 'v731-no-legacy-cache-' }}
       - name: Restore today's FLUX quota marker
         if: steps.gate.outputs.ready == 'true'
         id: quota_cache
@@ -101,11 +106,12 @@ jobs:
         env:
           PART: ${{ steps.gate.outputs.part }}
           IMAGE_PROVIDER: horde
+          REUSE_ONLY: ${{ inputs.reuse_only }}
         run: |
           python prepare_episode.py
           python render_reel_v3.py
           python <<'PY'
-          import os,json,subprocess
+          import os,json,subprocess,hashlib
           from pathlib import Path
           from PIL import Image
           p=int(os.environ['PART'])
@@ -120,7 +126,12 @@ jobs:
           d=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_streams','-show_format','-of','json',vpath]))
           v=next(s for s in d['streams'] if s['codec_type']=='video')
           assert (v['width'],v['height'])==(1080,1920)
-          assert 0<float(d['format']['duration'])<=60.1
+          assert 0<float(d['format']['duration'])<=60
+          report=json.loads(Path('output/render_report.json').read_text())
+          assert report['renderer_version']=='7.3.1' and report['part']==p
+          assert report['video_sha256']==hashlib.sha256(Path(vpath).read_bytes()).hexdigest()
+          aligned=json.loads(Path('output/caption_alignment.json').read_text())
+          assert [w['word'] for w in aligned]==approved['narration'].split()
           assert any(s['codec_type']=='audio' for s in d['streams'])
           print('RENDER TEST PASSED:',vpath,d['format']['duration'],'seconds; no Reel published')
           PY
@@ -148,7 +159,7 @@ jobs:
         if: steps.render_test.outcome == 'success'
         uses: actions/upload-artifact@v6
         with:
-          name: Doomsday-Reel-${{ steps.gate.outputs.part }}
+          name: Doomsday-Reel-v731-${{ steps.gate.outputs.part }}
           path: output/
           if-no-files-found: error
           retention-days: 3
@@ -157,7 +168,7 @@ jobs:
         if: steps.render_test.outcome == 'success'
         uses: actions/upload-artifact@v6
         with:
-          name: V73-Scene-Review-${{ steps.gate.outputs.part }}
+          name: V731-Scene-Review-${{ steps.gate.outputs.part }}
           path: work/scene_*.jpg
           if-no-files-found: error
           retention-days: 3
