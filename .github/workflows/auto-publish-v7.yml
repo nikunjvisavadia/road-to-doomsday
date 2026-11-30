@@ -1,7 +1,6 @@
 name: Road to Doomsday V7.1 Auto Publish
 on:
-  schedule:
-    - cron: '7,22,37,52 * * * *'
+  
   workflow_dispatch:
     inputs:
       publish:
@@ -26,7 +25,7 @@ jobs:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      PUBLISH: ${{ (github.event_name == 'schedule' && vars.AUTO_PUBLISH == 'true') || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+      PUBLISH: ${{ vars.AUTO_PUBLISH == 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
       ONNX_PROVIDER: CPUExecutionProvider
     steps:
       - uses: actions/checkout@v5
