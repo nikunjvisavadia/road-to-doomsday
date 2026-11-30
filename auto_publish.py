@@ -1,5 +1,5 @@
 """One ordered episode per run. Persistent journal in repository; fail closed on ambiguous publishing."""
-import os,json,time,re,subprocess,zipfile,io,sys
+import os,json,time,re,subprocess,zipfile,io,sys,hashlib
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 import requests
@@ -27,12 +27,12 @@ def matching(items,p):
 
 def artifact(p):
     h={'Authorization':'Bearer '+GH,'Accept':'application/vnd.github+json'}
-    r=requests.get(f'https://api.github.com/repos/{REPO}/actions/artifacts',headers=h,params={'name':f'Doomsday-Reel-{p}','per_page':100},timeout=30);r.raise_for_status()
-    for a in r.json()['artifacts']:
-        if a['expired']: continue
+    r=requests.get(f'https://api.github.com/repos/{REPO}/actions/artifacts',headers=h,params={'name':f'Doomsday-Reel-v731-{p}','per_page':100},timeout=30);r.raise_for_status()
+    for a in sorted(r.json()['artifacts'],key=lambda x:x.get('created_at',''),reverse=True):
+        if a['expired'] or a.get('name')!=f'Doomsday-Reel-v731-{p}': continue
         r=requests.get(f'https://api.github.com/repos/{REPO}/actions/artifacts/{a["id"]}/zip',headers=h,timeout=120);r.raise_for_status()
         with zipfile.ZipFile(io.BytesIO(r.content)) as z:
-            for name in ('episode.json','script.txt','caption.txt',f'Part_{p:03d}.mp4'):
+            for name in ('episode.json','script.txt','caption.txt','render_report.json','caption_alignment.json',f'Part_{p:03d}.mp4'):
                 Path('output',name).write_bytes(z.read(name))
         return True
     return False
@@ -87,8 +87,11 @@ def main():
     approved=next(x for x in json.loads(Path('episodes.json').read_text(encoding='utf-8-sig')) if x['part']==p)
     meta=json.loads(Path('output/episode.json').read_text());caption=Path('output/caption.txt').read_text().strip();video=Path(f'output/Part_{p:03d}.mp4')
     if meta['part']!=p or Path('output/script.txt').read_text().split()!=approved['narration'].split() or not re.match(rf'^Part\s+0*{p}\b',caption) or len(caption)>2200: raise RuntimeError('Artifact validation failed')
+    report=json.loads(Path('output/render_report.json').read_text())
+    aligned=json.loads(Path('output/caption_alignment.json').read_text())
+    if report.get('renderer_version')!='7.3.1' or report.get('part')!=p or report.get('narration_sha256')!=hashlib.sha256(approved['narration'].encode()).hexdigest() or report.get('video_sha256')!=hashlib.sha256(video.read_bytes()).hexdigest() or [w['word'] for w in aligned]!=approved['narration'].split(): raise RuntimeError('V7.3.1 render validation failed')
     d=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_streams','-show_format','-of','json',str(video)]));v=next(x for x in d['streams'] if x['codec_type']=='video')
-    if (v['width'],v['height'])!=(1080,1920) or not 0<float(d['format']['duration'])<=60.1 or not any(x['codec_type']=='audio' for x in d['streams']): raise RuntimeError('Video validation failed')
+    if (v['width'],v['height'])!=(1080,1920) or not 0<float(d['format']['duration'])<=60 or not any(x['codec_type']=='audio' for x in d['streams']): raise RuntimeError('Video validation failed')
     c=api(f'{ACCOUNT}/media',{'media_type':'REELS','upload_type':'resumable','caption':caption,'share_to_feed':'true'});cid=str(c['id']);uri=c.get('uri',f'https://rupload.facebook.com/ig-api-upload/v26.0/{cid}')
     from urllib.parse import urlparse
     u=urlparse(uri)
