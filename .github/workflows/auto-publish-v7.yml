@@ -1,10 +1,13 @@
-name: Road to Doomsday V7.1 Auto Publish
+name: Road to Doomsday V7.3 Auto Publish
 on:
-  
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish next episode publicly
+        description: Publish next episode publicly (requires AUTO_PUBLISH=true)
+        type: boolean
+        default: false
+      render_test:
+        description: Render next episode using Horde only; no Instagram calls or publication (requires AUTO_PUBLISH=false)
         type: boolean
         default: false
 permissions:
@@ -15,9 +18,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.AUTO_PUBLISH == 'true')
+    if: github.ref == 'refs/heads/main' && (inputs.render_test || !inputs.publish || vars.AUTO_PUBLISH == 'true')
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       GH_TOKEN: ${{ github.token }}
       IG_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
@@ -25,7 +28,11 @@ jobs:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      PUBLISH: ${{ vars.AUTO_PUBLISH == 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
+      AI_HORDE_API_KEY: ${{ secrets.AI_HORDE_API_KEY }}
+      PUBLISH: ${{ vars.AUTO_PUBLISH == 'true' && inputs.publish && !inputs.render_test }}
+      RENDER_TEST: ${{ inputs.render_test }}
+      REQUESTED_PUBLISH: ${{ inputs.publish }}
+      AUTO_ENABLED: ${{ vars.AUTO_PUBLISH }}
       ONNX_PROVIDER: CPUExecutionProvider
     steps:
       - uses: actions/checkout@v5
@@ -38,7 +45,45 @@ jobs:
         id: gate
         run: |
           python -m pip install requests
-          python auto_publish.py --check
+          python <<'PY'
+          import os, json
+          from datetime import datetime, timezone
+          from pathlib import Path
+          s=json.loads(Path('publication_state.json').read_text())
+          p=s['next_part']
+          if not isinstance(p,int) or not 1<=p<=201:
+              raise SystemExit('Invalid tracker episode')
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              f.write(f'part={p}\nday={datetime.now(timezone.utc).date().isoformat()}\n')
+          if os.environ['RENDER_TEST']=='true':
+              if os.environ['REQUESTED_PUBLISH']=='true' or os.environ['AUTO_ENABLED']!='false':
+                  raise SystemExit('For render test: publish unchecked and AUTO_PUBLISH=false required')
+              if s.get('pending') or p>200:
+                  raise SystemExit('Pending publication or campaign complete; inspect journal')
+              with open(os.environ['GITHUB_OUTPUT'],'a') as f: f.write('ready=true\n')
+              print(f'Render-only test Part {p}; no Instagram calls; no journal changes')
+          PY
+          if [ "$RENDER_TEST" != 'true' ]; then
+            python auto_publish.py --check
+          fi
+      - name: Restore episode image and prompt cache
+        if: steps.gate.outputs.ready == 'true'
+        id: scene_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            work/generation_cache.json
+            work/scene_*.jpg
+          key: v73-scenes-${{ steps.gate.outputs.part }}-${{ hashFiles('episodes.json', 'prepare_episode.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            v73-scenes-${{ steps.gate.outputs.part }}-${{ hashFiles('episodes.json', 'prepare_episode.py') }}-
+      - name: Restore today's FLUX quota marker
+        if: steps.gate.outputs.ready == 'true'
+        id: quota_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ai-cache/flux-quota.json
+          key: v73-flux-quota-${{ steps.gate.outputs.day }}
       - name: Install tools
         if: steps.gate.outputs.ready == 'true'
         run: |
@@ -50,11 +95,74 @@ jobs:
           curl -fL --retry 2 https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/voices-v1.0.bin -o models/voices.bin
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+      - name: Render-only ten-image test
+        id: render_test
+        if: steps.gate.outputs.ready == 'true' && inputs.render_test
+        env:
+          PART: ${{ steps.gate.outputs.part }}
+          IMAGE_PROVIDER: horde
+        run: |
+          python prepare_episode.py
+          python render_reel_v3.py
+          python <<'PY'
+          import os,json,subprocess
+          from pathlib import Path
+          from PIL import Image
+          p=int(os.environ['PART'])
+          approved=next(x for x in json.loads(Path('episodes.json').read_text(encoding='utf-8-sig')) if x['part']==p)
+          assert Path('output/script.txt').read_text()==approved['narration']
+          meta=json.loads(Path('output/episode.json').read_text())
+          assert meta['part']==p and len(meta['scenes'])==10
+          for i in range(10):
+              with Image.open(f'work/scene_{i}.jpg') as im:
+                  assert im.size==(1080,1920); im.verify()
+          vpath=f'output/Part_{p:03d}.mp4'
+          d=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_streams','-show_format','-of','json',vpath]))
+          v=next(s for s in d['streams'] if s['codec_type']=='video')
+          assert (v['width'],v['height'])==(1080,1920)
+          assert 0<float(d['format']['duration'])<=60.1
+          assert any(s['codec_type']=='audio' for s in d['streams'])
+          print('RENDER TEST PASSED:',vpath,d['format']['duration'],'seconds; no Reel published')
+          PY
       - name: Process next episode
-        if: steps.gate.outputs.ready == 'true'
+        id: process
+        if: steps.gate.outputs.ready == 'true' && !inputs.render_test
         run: python auto_publish.py
-      - name: Preserve generated output
-        if: always() && steps.gate.outputs.ready == 'true'
+      - name: Save partial or completed image cache
+        if: always() && !cancelled() && steps.gate.outputs.ready == 'true' && (inputs.render_test || steps.process.outcome != 'success') && hashFiles('work/generation_cache.json') != ''
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            work/generation_cache.json
+            work/scene_*.jpg
+          key: v73-scenes-${{ steps.gate.outputs.part }}-${{ hashFiles('episodes.json', 'prepare_episode.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Save daily FLUX quota marker
+        if: always() && !cancelled() && steps.gate.outputs.ready == 'true' && steps.quota_cache.outputs.cache-hit != 'true' && hashFiles('.ai-cache/flux-quota.json') != ''
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .ai-cache/flux-quota.json
+          key: v73-flux-quota-${{ steps.gate.outputs.day }}
+      - name: Save verified render for reuse by publisher
+        if: steps.render_test.outcome == 'success'
+        uses: actions/upload-artifact@v6
+        with:
+          name: Doomsday-Reel-${{ steps.gate.outputs.part }}
+          path: output/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+      - name: Save ten scene images for review
+        if: steps.render_test.outcome == 'success'
+        uses: actions/upload-artifact@v6
+        with:
+          name: V73-Scene-Review-${{ steps.gate.outputs.part }}
+          path: work/scene_*.jpg
+          if-no-files-found: error
+          retention-days: 3
+      - name: Preserve production or diagnostic output
+        if: always() && !cancelled() && steps.gate.outputs.ready == 'true' && steps.render_test.outcome != 'success'
         uses: actions/upload-artifact@v6
         with:
           name: auto-reel-${{ github.run_id }}-${{ github.run_attempt }}
