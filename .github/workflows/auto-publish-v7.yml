@@ -1,4 +1,4 @@
-name: Road to Doomsday V7.3.1 Auto Publish
+name: Road to Doomsday V7.3.4 Auto Publish
 on:
   workflow_dispatch:
     inputs:
@@ -14,6 +14,10 @@ on:
         description: Render test only - reuse existing images; fail without new AI requests if cache missing
         type: boolean
         default: true
+      force_fresh:
+        description: Force fresh generation and publish next episode (ignore existing video and scene cache)
+        type: boolean
+        default: false
 permissions:
   contents: write
   actions: read
@@ -22,7 +26,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main' && (inputs.render_test || !inputs.publish || vars.AUTO_PUBLISH == 'true')
+    if: github.ref == 'refs/heads/main' && (inputs.force_fresh || inputs.render_test || !inputs.publish || vars.AUTO_PUBLISH == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -34,6 +38,7 @@ jobs:
       CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       AI_HORDE_API_KEY: ${{ secrets.AI_HORDE_API_KEY }}
       PUBLISH: ${{ vars.AUTO_PUBLISH == 'true' && inputs.publish && !inputs.render_test }}
+      FORCE_FRESH: ${{ inputs.force_fresh }}
       RENDER_TEST: ${{ inputs.render_test }}
       REQUESTED_PUBLISH: ${{ inputs.publish }}
       AUTO_ENABLED: ${{ vars.AUTO_PUBLISH }}
@@ -59,6 +64,8 @@ jobs:
               raise SystemExit('Invalid tracker episode')
           with open(os.environ['GITHUB_OUTPUT'],'a') as f:
               f.write(f'part={p}\nday={datetime.now(timezone.utc).date().isoformat()}\n')
+          if os.environ.get('FORCE_FRESH')=='true' and (os.environ['RENDER_TEST']=='true' or os.environ['PUBLISH']!='true'):
+              raise SystemExit('Force fresh requires public publishing enabled and render test unchecked')
           if os.environ['RENDER_TEST']=='true':
               if os.environ['REQUESTED_PUBLISH']=='true' or os.environ['AUTO_ENABLED']!='false':
                   raise SystemExit('For render test: publish unchecked and AUTO_PUBLISH=false required')
@@ -71,7 +78,7 @@ jobs:
             python auto_publish.py --check
           fi
       - name: Restore episode image and prompt cache
-        if: steps.gate.outputs.ready == 'true'
+        if: steps.gate.outputs.ready == 'true' && !inputs.force_fresh
         id: scene_cache
         uses: actions/cache/restore@v4
         with:
