@@ -1,4 +1,4 @@
-"""V7.3: locked narration; FLUX first, tested Juggernaut XL fallback, resumable scenes."""
+"""V7.3.1: locked narration; FLUX first, tested Juggernaut XL fallback, resumable scenes."""
 import os, json, re, hashlib, base64, io, time, random
 from datetime import datetime, timezone
 from pathlib import Path
@@ -122,6 +122,10 @@ def prompts_for(record, chunks):
         'Explicitly describe signature weapons, faces, skin, armor and actions when relevant; distinguish opponents by appearance and position. '
         'Do not introduce events, costumes or weapons from later films. Vary wide shots, action shots, closeups and environments; '
         'avoid ten generic standing portraits. For an abstract or teaser segment use relevant atmospheric imagery. '
+        'When a specific prop is important, describe its physical form and explicitly exclude conflicting props (e.g. a rectangular short-handled hammer, not a sword). '
+        'Use the named character and concrete visual traits; never swap opposing characters or depict unrelated characters. '
+        'For the 2008 Incredible Hulk only when relevant: Emil Blonsky is human before transformation; Abomination is a hairless olive/tan mutant with bony ridges and exposed spine-like protrusions, not a green human in armor. '
+        'Distinguish Hulk by green skin, dark hair and torn trousers. Do not show them together unless the segment calls for it. '
         'Vertical composition, no text or watermarks. Do not return narration.\n')
     request = instruction + json.dumps({'title':record['title'],'source_titles':record['source_titles'],'segments':chunks},ensure_ascii=False)
     try:
@@ -132,7 +136,9 @@ def prompts_for(record, chunks):
         # No extra paid model. Deterministic prompts are less specific; label them in the report.
         print('Gemini temporarily unavailable; using script-grounded visual prompt templates',flush=True)
         shots=['wide establishing shot','medium action shot','close-up','low-angle shot','environmental wide shot']
-        return [f"Original fan illustration inspired by {record['title']} ({', '.join(record['source_titles'])}). Depict only the event or character described here: {s}. {shots[i%len(shots)]}. Match the film era. {STYLE}" for i,s in enumerate(chunks)], 'template'
+        sources=record['source_titles']
+        sources=sources if isinstance(sources,str) else ', '.join(sources)
+        return [f"Original fan illustration inspired by {record['title']} ({sources}). Depict only the event or character described here: {s}. {shots[i%len(shots)]}. Match the film era. {STYLE}" for i,s in enumerate(chunks)], 'template'
     text=''.join(p.get('text','') for p in r.json()['candidates'][0]['content']['parts'] if not p.get('thought',False))
     prompts=json.loads(text)['image_prompts']
     if not isinstance(prompts,list) or len(prompts)!=SCENES or any(not isinstance(p,str) or not p.strip() for p in prompts) or len({p.strip().casefold() for p in prompts})!=SCENES:
@@ -141,13 +147,15 @@ def prompts_for(record, chunks):
 
 def load_cache(record, chunks, part):
     path=WORK/'generation_cache.json'
-    fp=hashlib.sha256(json.dumps({'record':record,'version':'7.3','flux_steps':4,'horde':[MODEL,WIDTH,HEIGHT,STEPS]},sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+    fp=hashlib.sha256(json.dumps({'record':record,'version':('7.3' if part==5 else '7.3.1'),'flux_steps':4,'horde':[MODEL,WIDTH,HEIGHT,STEPS]},sort_keys=True,ensure_ascii=False).encode()).hexdigest()
     try:
         cache=json.loads(path.read_text(encoding='utf-8'))
         if cache.get('part')==part and cache.get('fingerprint')==fp and len(cache['prompts'])==SCENES and all(isinstance(p,str) and p.strip() for p in cache['prompts']):
             print('Restored matching prompts and scene cache',flush=True)
             return cache
     except (OSError,ValueError,KeyError,TypeError): pass
+    if os.environ.get('REUSE_ONLY')=='true':
+        raise RuntimeError('Reuse-only test: compatible prompt cache missing; no AI calls made')
     for image in WORK.glob('scene_*.jpg'): image.unlink()
     path.unlink(missing_ok=True)
     prompts, source=prompts_for(record,chunks)
@@ -250,9 +258,11 @@ def main():
     data={'part':part,'title':record['title'],'caption':caption,'hashtags':['#AvengersDoomsday','#MCU','#MarvelRecap','#RoadToDoomsday'],'scenes':scenes,'source_titles':record['source_titles'],'source_urls':record.get('source_urls',[]),'narration_sha256':hashlib.sha256(narration.encode()).hexdigest()}
     atomic_json(OUT/'episode.json',data)
     (OUT/'script.txt').write_text(narration,encoding='utf-8'); (OUT/'caption.txt').write_text(caption,encoding='utf-8')
-    print(f'V7.3 Part {part:03d}: {record["title"]}; 10 unique scene slots',flush=True)
+    print(f'V7.3.1 Part {part:03d}: {record["title"]}; 10 unique scene slots',flush=True)
     missing=[i for i in range(SCENES) if not valid_image(WORK/f'scene_{i}.jpg')]
     print(f'Restored {SCENES-len(missing)}/10 images',flush=True)
+    if missing and os.environ.get('REUSE_ONLY')=='true':
+        raise RuntimeError(f'Reuse-only test: missing scenes {[i+1 for i in missing]}; no AI calls made')
     force=os.environ.get('IMAGE_PROVIDER','auto')=='horde'
     if missing and not force and not flux_blocked():
         for i in missing:
