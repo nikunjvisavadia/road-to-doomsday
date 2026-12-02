@@ -1,4 +1,4 @@
-"""V7.4.1 recovery: fresh seeds and detailed rejection diagnostics; compatible V7.3.1 scene cache."""
+"""V7.4.2 recovery: symbolic Scene 5 illustration and moderation stop; compatible V7.3.1 scene cache."""
 import os, json, re, hashlib, base64, io, time, random
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,6 +20,35 @@ NEGATIVE = 'blurry, low quality, bad anatomy, extra limbs, duplicate characters,
 
 class TemporaryProviderError(RuntimeError): pass
 class DailyQuota(TemporaryProviderError): pass
+class ModerationReviewRequired(RuntimeError): pass
+
+# A different, non-violent visual concept: no depiction of a person or harm.
+PART23_SCENE5 = ("An original cinematic still life symbolizing an early discovery of magic: "
+    "a small closed red journal on a wooden desk beside a softly glowing crimson orb, "
+    "delicate red light particles, warm lamplight, peaceful mysterious atmosphere. "
+    "Objects only, no people, no weapons, no injury. Vertical composition, no text or logos.")
+
+def prompt_digest(prompt):
+    return hashlib.sha256(prompt.encode('utf-8')).hexdigest()
+
+def apply_reviewed_visuals(cache, chunks):
+    # Keep the original fingerprint and all existing valid images.
+    if cache['part'] != 23 or chunks[4] != 'Wanda already had magical potential as a child,':
+        return
+    if valid_image(WORK/'scene_4.jpg') or os.environ.get('REUSE_ONLY') == 'true':
+        return
+    if cache['prompts'][4] != PART23_SCENE5:
+        cache['prompts'][4] = PART23_SCENE5
+        cache.setdefault('visual_revisions', {})['4'] = 'symbolic magic still life v7.4.2'
+        atomic_json(WORK/'generation_cache.json', cache)
+        print('Part 23 Scene 5: reviewed symbolic visual concept applied', flush=True)
+
+def require_review_if_blocked(cache, missing):
+    blocked = cache.get('moderation_review', {})
+    scenes = [i+1 for i in missing if blocked.get(str(i)) == prompt_digest(cache['prompts'][i])]
+    if scenes:
+        raise ModerationReviewRequired(f'Scenes {scenes}: previously moderated visual concept; manual visual review required. No image provider requests made.')
+
 
 def utc_day(): return datetime.now(timezone.utc).date().isoformat()
 
@@ -188,7 +217,7 @@ def horde_available(headers):
 
 def horde_wave(indices, cache, headers):
     """Submit at most five jobs, poll existing IDs, preserve each completed scene."""
-    active={}; failed=[]; deadline=time.monotonic()+1800
+    active={}; failed=[]; moderated=[]; deadline=time.monotonic()+1800
     try:
         for i in indices:
             payload={'prompt':cache['prompts'][i]+' '+STYLE+' ### '+NEGATIVE,'models':[MODEL],
@@ -226,7 +255,10 @@ def horde_wave(indices, cache, headers):
                     if not generations: raise ValueError('No generation')
                     g=generations[0]
                     if g.get('censored') or g.get('state') == 'censored':
-                        raise ValueError('Provider censored the image; review scene prompt before retrying')
+                        cache.setdefault('moderation_review', {})[str(i)] = prompt_digest(cache['prompts'][i])
+                        atomic_json(WORK/'generation_cache.json',cache)
+                        moderated.append(i)
+                        raise ValueError('Provider censored the image; manual visual review required')
                     if g.get('model') != MODEL:
                         raise ValueError(f"Unexpected model: {g.get('model')!r}; expected {MODEL}")
                     if g.get('state') not in (None,'ok'):
@@ -253,12 +285,14 @@ def horde_wave(indices, cache, headers):
             except requests.RequestException: pass
             failed.append(i)
     missing=[i for i in indices if not valid_image(WORK/f'scene_{i}.jpg')]
+    if moderated: raise ModerationReviewRequired(f'Horde moderated scenes {[i+1 for i in moderated]}; completed images preserved; review visual concept')
     if missing: raise TemporaryProviderError(f'Horde incomplete scenes {[i+1 for i in missing]}; completed images saved for next run')
 
 def main():
     part=int(os.environ['PART']); record=load_episode(part); narration=record['narration']; chunks=split_narration(narration)
     WORK.mkdir(exist_ok=True); OUT.mkdir(exist_ok=True)
     cache=load_cache(record,chunks,part)
+    apply_reviewed_visuals(cache,chunks)
     caption=f"Part {part:03d} — {record['title']}\n\n{record['body']}"
     if part<200: caption+=f"\n\n{record['teaser']} Follow for Part {part+1}."
     caption+='\n\n#AvengersDoomsday #MCU #MarvelRecap #RoadToDoomsday\n\nUnofficial fan series. AI-generated illustrations.'
@@ -267,11 +301,12 @@ def main():
     data={'part':part,'title':record['title'],'caption':caption,'hashtags':['#AvengersDoomsday','#MCU','#MarvelRecap','#RoadToDoomsday'],'scenes':scenes,'source_titles':record['source_titles'],'source_urls':record.get('source_urls',[]),'narration_sha256':hashlib.sha256(narration.encode()).hexdigest()}
     atomic_json(OUT/'episode.json',data)
     (OUT/'script.txt').write_text(narration,encoding='utf-8'); (OUT/'caption.txt').write_text(caption,encoding='utf-8')
-    print(f'V7.4.1 Part {part:03d}: {record["title"]}; 10 unique scene slots',flush=True)
+    print(f'V7.4.2 Part {part:03d}: {record["title"]}; 10 unique scene slots',flush=True)
     missing=[i for i in range(SCENES) if not valid_image(WORK/f'scene_{i}.jpg')]
     print(f'Restored {SCENES-len(missing)}/10 images',flush=True)
     if missing and os.environ.get('REUSE_ONLY')=='true':
         raise RuntimeError(f'Reuse-only test: missing scenes {[i+1 for i in missing]}; no AI calls made')
+    require_review_if_blocked(cache, missing)
     force=os.environ.get('IMAGE_PROVIDER','auto')=='horde'
     if missing and not force and not flux_blocked():
         for i in missing:
@@ -289,7 +324,7 @@ def main():
     assert all(valid_image(WORK/f'scene_{i}.jpg') for i in range(SCENES))
     if len({hashlib.sha256((WORK/f'scene_{i}.jpg').read_bytes()).hexdigest() for i in range(SCENES)}) != SCENES:
         raise RuntimeError('Duplicate scene images detected; inspect cache before retrying')
-    atomic_json(OUT/'generation_report.json',{'part':part,'prompt_source':cache['prompt_source'],'providers':cache['providers'],'scene_count':SCENES,'fallback_max_concurrency':BATCH})
+    atomic_json(OUT/'generation_report.json',{'part':part,'prompt_source':cache['prompt_source'],'providers':cache['providers'],'scene_count':SCENES,'fallback_max_concurrency':BATCH,'visual_revisions':cache.get('visual_revisions',{})})
     print(f'Part {part}: all 10 images ready; approved narration unchanged',flush=True)
 
 if __name__=='__main__': main()
