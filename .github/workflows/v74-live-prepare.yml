@@ -65,6 +65,7 @@ jobs:
           key: v73-scenes-${{ steps.gate.outputs.part }}-${{ hashFiles('episodes.json', 'prepare_episode.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             v73-scenes-${{ steps.gate.outputs.part }}-${{ hashFiles('episodes.json', 'prepare_episode.py') }}-
+            v73-scenes-${{ steps.gate.outputs.part }}-917d7bd5ba0a576c1a38795fdb35830f52813a4d95484fe3b55752d194554987-
             v73-scenes-${{ steps.gate.outputs.part }}-af9a8291c7c9706e2c2bb7576871d99f9a743a5f8381e3c1d35720fd7ab3f3ae-
             ${{ steps.gate.outputs.part == '5' && 'v73-scenes-5-0cb200c3b466ccdf7ad43295caa0664a796c3bf971d46fa96aa6bb0be5d6ca9a-' || 'v731-no-legacy-cache-' }}
       - name: Restore today's FLUX quota marker
