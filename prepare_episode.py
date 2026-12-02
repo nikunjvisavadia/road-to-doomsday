@@ -1,4 +1,4 @@
-"""V7.3.1: locked narration; FLUX first, tested Juggernaut XL fallback, resumable scenes."""
+"""V7.4.1 recovery: fresh seeds and detailed rejection diagnostics; compatible V7.3.1 scene cache."""
 import os, json, re, hashlib, base64, io, time, random
 from datetime import datetime, timezone
 from pathlib import Path
@@ -192,7 +192,7 @@ def horde_wave(indices, cache, headers):
     try:
         for i in indices:
             payload={'prompt':cache['prompts'][i]+' '+STYLE+' ### '+NEGATIVE,'models':[MODEL],
-                'params':{'width':WIDTH,'height':HEIGHT,'steps':STEPS,'cfg_scale':7,'sampler_name':'k_dpmpp_2m','karras':True,'seed':str(20261218+cache['part']*100+i),'n':1},
+                'params':{'width':WIDTH,'height':HEIGHT,'steps':STEPS,'cfg_scale':7,'sampler_name':'k_dpmpp_2m','karras':True,'seed':str(random.SystemRandom().randrange(1, 2147483647)),'n':1},
                 'nsfw':False,'censor_nsfw':True,'r2':True,'shared':False,'slow_workers':True,'allow_downgrade':False}
             try:
                 r=requests.post(HORDE+'/generate/async',headers=headers,json=payload,timeout=30)
@@ -218,15 +218,22 @@ def horde_wave(indices, cache, headers):
                     r.raise_for_status(); status=r.json()
                     print(f"Horde scene {i+1}: queue={status.get('queue_position')} ETA={status.get('wait_time')} done={status.get('done')}",flush=True)
                     if status.get('faulted'):
+                        print(f'Horde faulted scene {i+1}: provider reported faulted job',flush=True)
                         failed.append(i); active.pop(job); continue
                     if not status.get('done'): continue
                     r=requests.get(HORDE+f'/generate/status/{job}',headers=headers,timeout=30); r.raise_for_status()
                     generations=r.json().get('generations',[])
                     if not generations: raise ValueError('No generation')
                     g=generations[0]
-                    if g.get('model')!=MODEL or g.get('censored') or g.get('state') not in (None,'ok'):
-                        raise ValueError('Invalid model or generation state')
-                    img=g['img']
+                    if g.get('censored') or g.get('state') == 'censored':
+                        raise ValueError('Provider censored the image; review scene prompt before retrying')
+                    if g.get('model') != MODEL:
+                        raise ValueError(f"Unexpected model: {g.get('model')!r}; expected {MODEL}")
+                    if g.get('state') not in (None,'ok'):
+                        raise ValueError(f"Invalid generation state: {g.get('state')!r}")
+                    img=g.get('img')
+                    if not isinstance(img,str) or not img.strip():
+                        raise ValueError('Missing or invalid image field')
                     if img.startswith('https://'):
                         download=requests.get(img,timeout=30); download.raise_for_status(); raw=download.content
                     else: raw=base64.b64decode(img)
@@ -236,7 +243,9 @@ def horde_wave(indices, cache, headers):
                 except requests.RequestException as exc:
                     print(f'Horde polling scene {i+1}: {type(exc).__name__}; retry existing ID',flush=True)
                 except (ValueError,KeyError,OSError,TypeError) as exc:
-                    print(f'Horde invalid scene {i+1}: {type(exc).__name__}',flush=True); failed.append(i); active.pop(job)
+                    reason=redact(str(exc))[:250]
+                    print(f'Horde invalid scene {i+1}: {type(exc).__name__}: {reason}',flush=True)
+                    failed.append(i); active.pop(job)
             if active: time.sleep(15)
     finally:
         for job,i in list(active.items()):
@@ -258,7 +267,7 @@ def main():
     data={'part':part,'title':record['title'],'caption':caption,'hashtags':['#AvengersDoomsday','#MCU','#MarvelRecap','#RoadToDoomsday'],'scenes':scenes,'source_titles':record['source_titles'],'source_urls':record.get('source_urls',[]),'narration_sha256':hashlib.sha256(narration.encode()).hexdigest()}
     atomic_json(OUT/'episode.json',data)
     (OUT/'script.txt').write_text(narration,encoding='utf-8'); (OUT/'caption.txt').write_text(caption,encoding='utf-8')
-    print(f'V7.3.1 Part {part:03d}: {record["title"]}; 10 unique scene slots',flush=True)
+    print(f'V7.4.1 Part {part:03d}: {record["title"]}; 10 unique scene slots',flush=True)
     missing=[i for i in range(SCENES) if not valid_image(WORK/f'scene_{i}.jpg')]
     print(f'Restored {SCENES-len(missing)}/10 images',flush=True)
     if missing and os.environ.get('REUSE_ONLY')=='true':
