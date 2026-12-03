@@ -1,9 +1,6 @@
 {
-  "next_part": 24,
-  "pending": {
-    "part": 24,
-    "container_id": "17977182452965076"
-  },
+  "next_part": 25,
+  "pending": null,
   "published": {
     "1": {
       "status": "confirmed by owner"
@@ -94,6 +91,10 @@
     "23": {
       "media_id": "18128096332934226",
       "published_at": "2026-12-03T15:05:28.208508+00:00"
+    },
+    "24": {
+      "media_id": "17889447420504517",
+      "published_at": "2026-12-03T16:55:42.342631+00:00"
     }
   }
 }
