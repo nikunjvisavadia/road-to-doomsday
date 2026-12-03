@@ -1,4 +1,4 @@
-"""V7.3.1: locked-script captions, scene-local timing, normalized narration."""
+"""V8: locked-script captions, scene-local timing, natural narration and 45–60 second gate."""
 import os, json, math, subprocess, re, hashlib, unicodedata
 from pathlib import Path
 from dataclasses import dataclass
@@ -7,7 +7,7 @@ from PIL import Image, ImageOps, ImageFont
 
 W,H,FPS=1080,1920,30
 RATE=48000
-VERSION='7.3.1'
+VERSION='8.1.0'
 FONT_PATH='/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
 SAFE_WIDTH=740
 
@@ -184,6 +184,8 @@ def main():
         samples,rate=k.create(s['narration'],voice='am_michael',speed=1.12,lang='en-us')
         if not len(samples) or not np.isfinite(samples).all(): raise RuntimeError('Invalid TTS output')
         path=f'work/voice_{i}.wav'; sf.write(path,samples,rate); voices.append(path); durations.append(len(samples)/rate)
+    if part>=23 and sum(durations)<45:
+        raise RuntimeError(f'Natural narration only {sum(durations):.2f}s; expand script before rendering. No silence padding.')
     # Build a frame-exact PCM timeline. Avoid per-clip AAC padding/concat drift.
     factor=max(1,sum(durations)/58.0)
     for attempt in range(4):
@@ -240,7 +242,7 @@ def main():
     out=f'output/Part_{part:03d}.mp4'
     run('-i','work/base.mp4','-i','work/narration.wav','-map','0:v:0','-map','1:a:0','-vf','ass=output/captions.ass','-af',af,'-c:v','libx264','-preset','veryfast','-crf','21','-pix_fmt','yuv420p','-c:a','aac','-b:a','192k','-ar',RATE,'-ac',1,'-movflags','+faststart','-threads','2',out)
     final=duration(out)
-    if not 0<final<=60: raise RuntimeError('Final video exceeds 60 seconds; no truncation permitted')
+    if not (45.0 if part>=23 else 0.001)<=final<=60: raise RuntimeError('Final video outside required duration; no truncation or padding permitted')
     post=loudness(out)
     report={'renderer_version':VERSION,'part':part,'narration_sha256':data['narration_sha256'],'video_sha256':hashlib.sha256(Path(out).read_bytes()).hexdigest(),'approved_word_count':len(script.split()),'caption_word_count':len(alignment),'exact_timing_anchors':sum(w['timing']=='whisper_exact' for w in alignment),'estimated_or_substitution_timings':sum(w['timing']!='whisper_exact' for w in alignment),'duration_seconds':final,'tempo_factor':factor,'audio_before_lufs':float(d['input_i']),'audio_after_lufs':float(post['input_i']),'audio_after_true_peak_dbtp':float(post['input_tp'])}
     Path('output/render_report.json').write_text(json.dumps(report,indent=2)+'\n')
