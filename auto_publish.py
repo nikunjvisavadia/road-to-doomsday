@@ -1,4 +1,4 @@
-"""V7.3.4: V7.3.3 upload compatibility plus optional fresh generation."""
+"""V8: verified 45–60 second artifact-only publisher with original journal and upload safety."""
 import os,json,time,re,subprocess,zipfile,io,sys,hashlib
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -32,6 +32,13 @@ def artifact(p):
         if a['expired'] or a.get('name')!=f'Doomsday-Reel-v731-{p}': continue
         r=requests.get(f'https://api.github.com/repos/{REPO}/actions/artifacts/{a["id"]}/zip',headers=h,timeout=120);r.raise_for_status()
         with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+            try:
+                report=json.loads(z.read('render_report.json'))
+                approved=next(x for x in json.loads(Path('episodes.json').read_text(encoding='utf-8-sig')) if x['part']==p)
+                if report.get('renderer_version')!='8.1.0' or report.get('part')!=p or report.get('narration_sha256')!=hashlib.sha256(approved['narration'].encode()).hexdigest() or not 45<=float(report['duration_seconds'])<=60:
+                    print('Skipping old or incompatible artifact',a['id'],flush=True); continue
+            except (ValueError,KeyError,TypeError):
+                print('Skipping malformed artifact',a['id'],flush=True); continue
             for name in ('episode.json','script.txt','caption.txt','render_report.json','caption_alignment.json',f'Part_{p:03d}.mp4'):
                 Path('output',name).write_bytes(z.read(name))
         return True
@@ -82,7 +89,7 @@ def normalize_for_instagram(video):
     v=next(x for x in d['streams'] if x['codec_type']=='video')
     a=next(x for x in d['streams'] if x['codec_type']=='audio')
     duration=float(d['format']['duration'])
-    if (v['width'],v['height'])!=(1080,1920) or v['codec_name']!='h264' or v['pix_fmt']!='yuv420p' or v['avg_frame_rate']!='30/1' or a['codec_name']!='aac' or int(a['sample_rate'])!=48000 or a['channels']!=2 or not 0<int(a.get('bit_rate',0))<=128000 or not 3<=duration<=60 or abs(duration-original_duration)>0.15 or abs(float(v['duration'])-float(a['duration']))>0.15:
+    if (v['width'],v['height'])!=(1080,1920) or v['codec_name']!='h264' or v['pix_fmt']!='yuv420p' or v['avg_frame_rate']!='30/1' or a['codec_name']!='aac' or int(a['sample_rate'])!=48000 or a['channels']!=2 or not 0<int(a.get('bit_rate',0))<=128000 or not 45<=duration<=60 or abs(duration-original_duration)>0.15 or abs(float(v['duration'])-float(a['duration']))>0.15:
         raise RuntimeError('Instagram upload copy failed format validation')
     print('Instagram upload copy:',target.name,'video:',v['pix_fmt'],'audio bitrate:',a['bit_rate'],'duration:',duration,'bytes:',target.stat().st_size,flush=True)
     return target
@@ -129,29 +136,19 @@ def main():
     if not public: print('Preview: eligible; no publication or generation');gate_result(False);return
     if gate: print('Eligible for production');gate_result(True);return
     Path('output').mkdir(exist_ok=True)
-    fresh=os.environ.get('FORCE_FRESH','false')=='true'
-    if fresh:
-        print(f'FORCE FRESH: Part {p}; bypassing prior video artifact and local scene cache',flush=True)
-        work=Path('work')
-        (work/'generation_cache.json').unlink(missing_ok=True)
-        for image in work.glob('scene_*.jpg'):
-            image.unlink()
-    if fresh or not artifact(p):
-        print(f'Generating new Part {p}',flush=True)
-        e=dict(os.environ,PART=str(p))
-        if fresh:
-            e.update(REUSE_ONLY='false',IMAGE_PROVIDER='auto')
-        subprocess.run(['python','prepare_episode.py'],env=e,check=True)
-        subprocess.run(['python','render_reel_v3.py'],env=e,check=True)
-    else: print(f'Reusing artifact for Part {p}',flush=True)
+    if os.environ.get('FORCE_FRESH','false')=='true':
+        raise RuntimeError('Use prepare-only workflow to generate fresh video; public publisher is artifact-only')
+    if not artifact(p):
+        raise RuntimeError('No prepared video artifact; run preparation workflow first')
+    print(f'Reusing verified-candidate artifact for Part {p}',flush=True)
     approved=next(x for x in json.loads(Path('episodes.json').read_text(encoding='utf-8-sig')) if x['part']==p)
     meta=json.loads(Path('output/episode.json').read_text());caption=Path('output/caption.txt').read_text().strip();video=Path(f'output/Part_{p:03d}.mp4')
     if meta['part']!=p or Path('output/script.txt').read_text().split()!=approved['narration'].split() or not re.match(rf'^Part\s+0*{p}\b',caption) or len(caption)>2200: raise RuntimeError('Artifact validation failed')
     report=json.loads(Path('output/render_report.json').read_text())
     aligned=json.loads(Path('output/caption_alignment.json').read_text())
-    if report.get('renderer_version')!='7.3.1' or report.get('part')!=p or report.get('narration_sha256')!=hashlib.sha256(approved['narration'].encode()).hexdigest() or report.get('video_sha256')!=hashlib.sha256(video.read_bytes()).hexdigest() or [w['word'] for w in aligned]!=approved['narration'].split(): raise RuntimeError('V7.3.1 render validation failed')
+    if report.get('renderer_version')!='8.1.0' or report.get('part')!=p or report.get('narration_sha256')!=hashlib.sha256(approved['narration'].encode()).hexdigest() or report.get('video_sha256')!=hashlib.sha256(video.read_bytes()).hexdigest() or [w['word'] for w in aligned]!=approved['narration'].split(): raise RuntimeError('V8 render validation failed')
     d=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_streams','-show_format','-of','json',str(video)]));v=next(x for x in d['streams'] if x['codec_type']=='video')
-    if (v['width'],v['height'])!=(1080,1920) or not 0<float(d['format']['duration'])<=60 or not any(x['codec_type']=='audio' for x in d['streams']): raise RuntimeError('Video validation failed')
+    if (v['width'],v['height'])!=(1080,1920) or not (45 if p>=23 else 0.001)<=float(d['format']['duration'])<=60 or not any(x['codec_type']=='audio' for x in d['streams']): raise RuntimeError('Video validation failed')
     upload_video=normalize_for_instagram(video)
     c=api(f'{ACCOUNT}/media',{'media_type':'REELS','upload_type':'resumable','caption':caption,'share_to_feed':'true'});cid=str(c['id']);uri=c.get('uri',f'https://rupload.facebook.com/ig-api-upload/v26.0/{cid}')
     from urllib.parse import urlparse
