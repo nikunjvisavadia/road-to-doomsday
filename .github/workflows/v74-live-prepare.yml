@@ -121,6 +121,7 @@ jobs:
           key: v81-scenes-${{ steps.gate.outputs.part }}-${{ hashFiles('episodes.json', 'prepare_episode.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             v81-scenes-${{ steps.gate.outputs.part }}-${{ hashFiles('episodes.json', 'prepare_episode.py') }}-
+            v81-scenes-${{ steps.gate.outputs.part }}-42347662f35c1a62029e1862cdc01fcc4d63f289e742d555bd518e2cbe20a942-
       - name: Restore today's FLUX quota marker
         if: steps.gate.outputs.ready == 'true'
         id: quota_cache
