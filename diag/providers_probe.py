@@ -79,15 +79,7 @@ def cf(name, model, payload, multipart=False):
         print(f'{name}: {type(e).__name__} {red(e)[:200]}', flush=True)
 
 cf('flux_schnell_default', '@cf/black-forest-labs/flux-1-schnell', {'prompt': PROMPT, 'steps': 4})
-cf('flux_schnell_8steps', '@cf/black-forest-labs/flux-1-schnell', {'prompt': PROMPT, 'steps': 8})
-cf('flux_schnell_portrait', '@cf/black-forest-labs/flux-1-schnell', {'prompt': PROMPT, 'steps': 4, 'width': 768, 'height': 1344})
-cf('sdxl_lightning_portrait', '@cf/bytedance/stable-diffusion-xl-lightning', {'prompt': PROMPT, 'width': 768, 'height': 1344, 'num_steps': 8})
-cf('dreamshaper_portrait', '@cf/lykon/dreamshaper-8-lcm', {'prompt': PROMPT, 'width': 576, 'height': 1024})
-cf('sdxl_base_portrait', '@cf/stabilityai/stable-diffusion-xl-base-1.0', {'prompt': PROMPT, 'width': 768, 'height': 1344})
-cf('lucid_origin_portrait', '@cf/leonardo/lucid-origin', {'prompt': PROMPT, 'width': 768, 'height': 1344})
-cf('phoenix_portrait', '@cf/leonardo/phoenix-1.0', {'prompt': PROMPT, 'width': 768, 'height': 1344})
-cf('flux2_klein4b_portrait', '@cf/black-forest-labs/flux-2-klein-4b', {'prompt': PROMPT, 'width': 768, 'height': 1344}, multipart=True)
-cf('flux2_klein9b_portrait', '@cf/black-forest-labs/flux-2-klein-9b', {'prompt': PROMPT, 'width': 768, 'height': 1344}, multipart=True)
+# Only the cheap FLUX model is probed: Leonardo/FLUX.2 models cost a large share of the free daily allowance.
 
 print('================ POLLINATIONS (no key) ================', flush=True)
 for model in ('flux', 'turbo'):

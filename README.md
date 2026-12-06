@@ -13,7 +13,7 @@ Instagram (@themarveltimeline) on its own: one reel roughly every 90 minutes, ea
 | **Scripts** | `episodes.json` | The 200 approved narrations and captions. |
 | **Settings** | `config.json` | Pace, deadline, voice, hashtags. |
 
-Each reel: 10 AI images (Cloudflare FLUX) → narration (Kokoro voice) → word-timed captions →
+Each reel: 9-10 AI images (Cloudflare FLUX) → narration (Kokoro voice) → word-timed captions →
 one 1080×1920 video with a title card → Instagram.
 
 ## Switches
@@ -35,7 +35,7 @@ one 1080×1920 video with a title card → Instagram.
 | A run fails anyway | The clock retries after 5, 10, 20, then every 30 minutes — indefinitely. |
 | Gemini (scene prompts) is down | Falls back to two other Gemini models, then to prompts built from the script. |
 | An image is refused by the provider | Replaces that scene with a calmer establishing shot. |
-| Cloudflare's free daily image allowance runs out | Uses Pollinations (slower); if that fails too, pauses until 00:00 UTC. |
+| Cloudflare's free daily image allowance runs out | Within 3 hours of the 00:00 UTC reset it waits for the reset (`max_quota_pause_hours`); earlier in the day it uses Pollinations (slower, lower quality). The lost time is made up by a slightly shorter gap. |
 | A part is already on Instagram | Detected from the feed before every run; the journal is corrected, nothing is posted twice. |
 
 ## Secrets used (Settings → Secrets and variables → Actions)

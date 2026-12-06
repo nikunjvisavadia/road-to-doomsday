@@ -8,7 +8,8 @@
 
   "scenes": 10,
   "min_scenes": 7,
-  "daily_image_budget": 165,
+  "daily_image_budget": 150,
+  "max_quota_pause_hours": 3,
 
   "voice": "am_michael",
   "voice_speed": 1.12,

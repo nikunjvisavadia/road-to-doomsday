@@ -11,6 +11,40 @@ CFG = json.loads((Path(__file__).resolve().parent.parent / 'config.json').read_t
 EPISODES = common.episodes()
 
 
+class ImageQuota(unittest.TestCase):
+    """When the free FLUX allowance runs out: wait for the reset if it is close, else fall back."""
+
+    def run_build(self, clock, pause_hours):
+        import tempfile
+        from unittest import mock
+        record = EPISODES[40]
+        used = []
+
+        def no_flux(prompt, path):
+            raise visuals.QuotaExhausted('used up')
+
+        def fallback(prompt, path, seed):
+            used.append(seed)
+            from PIL import Image
+            Image.new('RGB', (visuals.W, visuals.H), (10, 20, 30)).save(path, format='JPEG')
+
+        with tempfile.TemporaryDirectory() as tmp,                 mock.patch.object(visuals, 'flux', no_flux), mock.patch.object(visuals, 'pollinations', fallback),                 mock.patch.object(visuals, 'plan_prompts', lambda r, chunks: ([f'prompt number {i} for the scene' for i in range(len(chunks))], 'test')),                 mock.patch.object(visuals, 'now_utc', lambda: clock):
+            scenes = visuals.build(record, Path(tmp), 7, pause_hours)
+        return scenes, used
+
+    def test_waits_for_the_reset_when_it_is_close(self):
+        clock = datetime(2026, 12, 6, 21, 30, tzinfo=timezone.utc)
+        with self.assertRaises(common.Pause) as caught:
+            self.run_build(clock, 3)
+        self.assertEqual(caught.exception.until, datetime(2026, 12, 7, 0, 4, tzinfo=timezone.utc))
+
+    def test_uses_the_fallback_earlier_in_the_day(self):
+        clock = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
+        scenes, used = self.run_build(clock, 3)
+        self.assertEqual(len(scenes), 7)
+        self.assertEqual(len(used), 7)
+
+
 class Schedule(unittest.TestCase):
     def test_normal_pace_is_the_target(self):
         now = datetime(2026, 12, 6, 21, 0, tzinfo=timezone.utc)
@@ -32,8 +66,8 @@ class Schedule(unittest.TestCase):
         self.assertLessEqual(t, common.parse_ts(CFG['deadline_utc']) + timedelta(minutes=1))
 
     def test_scene_count_follows_the_image_budget(self):
-        self.assertEqual(common.scene_count(CFG, 90), 10)
-        self.assertEqual(common.scene_count(CFG, 80), 9)
+        self.assertEqual(common.scene_count(CFG, 90), 9)
+        self.assertEqual(common.scene_count(CFG, 80), 8)
         self.assertGreaterEqual(common.scene_count(CFG, 60), CFG['min_scenes'])
         for gap in (60, 70, 80, 90):
             if common.scene_count(CFG, gap) > CFG['min_scenes']:

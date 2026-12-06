@@ -21,7 +21,8 @@ on:
         description: 'Scheduler token expiry (filled in by the scheduler)'
         type: string
         default: ''
-  # schedule: (safety-net cron is switched on after the first verified run)
+  schedule:
+    - cron: '23 */3 * * *'   # safety net only; the Cloudflare scheduler is the real clock
 permissions:
   contents: write
   actions: write

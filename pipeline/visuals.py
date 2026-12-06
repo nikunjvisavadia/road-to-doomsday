@@ -249,8 +249,16 @@ def pollinations(prompt, path, seed):
     raise RuntimeError('Pollinations failed')
 
 
-def build(record, workdir, count):
-    """Make sure `count` scene images exist in workdir. Returns the scene list."""
+def quota_reset(now):
+    """Cloudflare's free daily allowance starts again at 00:00 UTC (a few minutes of margin)."""
+    return (now + timedelta(days=1)).replace(hour=0, minute=4, second=0, microsecond=0)
+
+
+def build(record, workdir, count, quota_pause_hours=0):
+    """Make sure `count` scene images exist in workdir. Returns the scene list.
+
+    When the free FLUX allowance runs out and it resets within `quota_pause_hours`, the reel
+    waits for the reset instead of being finished with the slower, lower-quality fallback."""
     workdir.mkdir(parents=True, exist_ok=True)
     plan_path = workdir / 'visuals.json'
     digest = narration_hash(record)
@@ -289,6 +297,10 @@ def build(record, workdir, count):
             except QuotaExhausted as exc:
                 log(' ', exc)
                 quota_gone = True
+                reset = quota_reset(now_utc())
+                if reset - now_utc() <= timedelta(hours=quota_pause_hours):
+                    raise Pause('Free image allowance is used up and resets at 00:00 UTC; waiting for it '
+                                'instead of using lower-quality pictures', reset)
             except Flagged as exc:
                 log(f'  Scene {i + 1}: provider declined the picture, switching to a calmer one ({exc})')
             except Exception as exc:
@@ -303,8 +315,8 @@ def build(record, workdir, count):
                     log(f'  Scene {i + 1}: {str(exc)[:120]}')
         if provider is None:
             if quota_gone:
-                reset = (now_utc() + timedelta(days=1)).replace(hour=0, minute=4, second=0, microsecond=0)
-                raise Pause(f'No image provider available for scene {i + 1}; free quota resets at 00:00 UTC', reset)
+                raise Pause(f'No image provider available for scene {i + 1}; free quota resets at 00:00 UTC',
+                            quota_reset(now_utc()))
             raise RuntimeError(f'Could not create an image for scene {i + 1}')
         plan['providers'][str(i)] = provider
         plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding='utf-8')

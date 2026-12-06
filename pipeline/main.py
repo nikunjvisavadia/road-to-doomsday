@@ -59,7 +59,7 @@ def prepare(part, cfg, interval):
     for stale in (d / 'report.json', video_path(part)):
         stale.unlink(missing_ok=True)
     log(f'=== Preparing Part {part}: {record["title"]} ===')
-    scenes = visuals.build(record, d / 'work', scene_count(cfg, interval))
+    scenes = visuals.build(record, d / 'work', scene_count(cfg, interval), cfg.get('max_quota_pause_hours', 0))
     report = render.render(part, record['title'], record['narration'], scenes, d / 'tmp', video_path(part), cfg)
     report['narration_sha256'] = narration_hash(record)
     report['image_providers'] = json.loads((d / 'work' / 'visuals.json').read_text(encoding='utf-8')).get('providers', {})
