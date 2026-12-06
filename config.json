@@ -1,0 +1,20 @@
+{
+  "account_username": "themarveltimeline",
+  "total_parts": 200,
+
+  "target_interval_minutes": 90,
+  "min_interval_minutes": 60,
+  "deadline_utc": "2026-12-17T18:00:00Z",
+
+  "scenes": 10,
+  "min_scenes": 7,
+  "daily_image_budget": 165,
+
+  "voice": "am_michael",
+  "voice_speed": 1.12,
+  "min_seconds": 45,
+  "max_seconds": 59.5,
+
+  "hashtags": "#AvengersDoomsday #MCU #MarvelRecap #RoadToDoomsday",
+  "disclaimer": "Unofficial fan series. AI-generated illustrations."
+}

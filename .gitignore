@@ -221,3 +221,14 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Road to Doomsday pipeline working folders
+store/
+work/
+models/
+output/
+diagwork/
+diagimg/
+reel/
+sheet/
+cloudflared

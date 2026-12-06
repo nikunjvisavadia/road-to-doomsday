@@ -1,0 +1,149 @@
+name: Road to Doomsday - Autopilot
+# One run = publish the part whose slot is open + prepare the following part.
+# Started every time it is needed by the Cloudflare scheduler; the cron below is only a safety net.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'auto = publish when due and prepare the next part; prepare = never publish'
+        type: choice
+        options: [auto, prepare]
+        default: auto
+      keep_video:
+        description: 'Also save the prepared reel as a downloadable artifact (1 day)'
+        type: boolean
+        default: false
+      reason:
+        description: 'Why this run was started (filled in by the scheduler)'
+        type: string
+        default: manual
+      token_expires:
+        description: 'Scheduler token expiry (filled in by the scheduler)'
+        type: string
+        default: ''
+  # schedule: (safety-net cron is switched on after the first verified run)
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: autopilot
+  cancel-in-progress: false
+jobs:
+  autopilot:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      IG_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+      IG_ID: ${{ secrets.INSTAGRAM_ACCOUNT_ID }}
+      AUTO_PUBLISH: ${{ vars.AUTO_PUBLISH }}
+      MODE: ${{ inputs.mode || 'auto' }}
+      REASON: ${{ inputs.reason || github.event_name }}
+      TOKEN_EXPIRES: ${{ inputs.token_expires }}
+      FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'prepare' }}
+      PYTHONUNBUFFERED: '1'
+      HF_HOME: ${{ github.workspace }}/models/hf
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - name: Is there anything to do?
+        id: plan
+        run: python3 -m pipeline.main plan
+
+      - uses: actions/setup-python@v6
+        if: steps.plan.outputs.work == 'true'
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Voice and caption-timing models (cached)
+        if: steps.plan.outputs.work == 'true'
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: rtd9-models-v1
+      - name: Restore the reel prepared for this slot
+        if: steps.plan.outputs.work == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: store/part_${{ steps.plan.outputs.part }}
+          key: rtd9-part-${{ steps.plan.outputs.part }}-ready-none
+          restore-keys: |
+            rtd9-part-${{ steps.plan.outputs.part }}-ready-
+            rtd9-part-${{ steps.plan.outputs.part }}-partial-
+      - name: Restore work already done for the following part
+        if: steps.plan.outputs.work == 'true' && steps.plan.outputs.next != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: store/part_${{ steps.plan.outputs.next }}
+          key: rtd9-part-${{ steps.plan.outputs.next }}-ready-none
+          restore-keys: |
+            rtd9-part-${{ steps.plan.outputs.next }}-ready-
+            rtd9-part-${{ steps.plan.outputs.next }}-partial-
+      - name: Install tools
+        if: steps.plan.outputs.work == 'true'
+        run: |
+          need=""
+          command -v ffmpeg >/dev/null || need="$need ffmpeg"
+          [ -f /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf ] || need="$need fonts-dejavu-core"
+          dpkg -s libsndfile1 >/dev/null 2>&1 || need="$need libsndfile1"
+          if [ -n "$need" ]; then sudo apt-get update -qq && sudo apt-get install -y -qq $need; fi
+          python -m pip install -q -r requirements.txt
+          mkdir -p models store
+          [ -s models/kokoro.onnx ] || curl -fL --retry 4 --retry-delay 3 -o models/kokoro.onnx https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/kokoro-v1.0.onnx
+          [ -s models/voices.bin ] || curl -fL --retry 4 --retry-delay 3 -o models/voices.bin https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/voices-v1.0.bin
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+      - name: Publish the due part and prepare the next one
+        id: run
+        if: steps.plan.outputs.work == 'true'
+        run: python -m pipeline.main run
+
+      - name: Keep the reel for this slot (not published yet)
+        if: always() && steps.run.outputs.save_part != ''
+        uses: actions/cache/save@v4
+        with:
+          path: store/part_${{ steps.plan.outputs.part }}
+          key: rtd9-part-${{ steps.plan.outputs.part }}-${{ steps.run.outputs.save_part }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Keep the reel prepared for the following slot
+        if: always() && steps.run.outputs.save_next != ''
+        uses: actions/cache/save@v4
+        with:
+          path: store/part_${{ steps.plan.outputs.next }}
+          key: rtd9-part-${{ steps.plan.outputs.next }}-${{ steps.run.outputs.save_next }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Preview frames of the prepared reel
+        if: always() && inputs.keep_video && steps.plan.outputs.work == 'true'
+        continue-on-error: true
+        run: |
+          for f in store/part_*/Part_*.mp4; do
+            [ -f "$f" ] || continue
+            ffmpeg -y -loglevel error -i "$f" -vf "fps=1/3,scale=432:-1,tile=5x4" -frames:v 1 -q:v 4 "${f%.mp4}_contact.jpg"
+            ffmpeg -y -loglevel error -ss 1.5 -i "$f" -frames:v 1 -q:v 3 "${f%.mp4}_cover.jpg"
+            ffmpeg -y -loglevel error -ss 20 -i "$f" -frames:v 1 -q:v 3 "${f%.mp4}_20s.jpg"
+          done
+      - name: Downloadable copy of the prepared reel
+        if: always() && inputs.keep_video && steps.plan.outputs.work == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: prepared-reels-${{ github.run_id }}
+          path: |
+            store/**/*.mp4
+            store/**/*_contact.jpg
+            store/**/*_cover.jpg
+            store/**/*_20s.jpg
+            store/**/report.json
+            store/**/caption.txt
+            store/**/captions.ass
+            store/**/visuals.json
+          if-no-files-found: ignore
+          retention-days: 1
+      - name: Remove caches of parts that are already published
+        if: always() && steps.run.outputs.published == 'true'
+        continue-on-error: true
+        run: |
+          gh cache list --key "rtd9-part-${{ steps.plan.outputs.part }}-" --limit 20 --json id --jq '.[].id' | while read -r id; do gh cache delete "$id" || true; done
