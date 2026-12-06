@@ -35,6 +35,7 @@ class GraphError(RuntimeError):
 
 class Tunnel:
     """Temporary public HTTPS address for one file on this runner, so Instagram can fetch it."""
+    PORT = 8765
 
     def __init__(self, video):
         self.video = Path(video)
@@ -43,6 +44,20 @@ class Tunnel:
         self.dir = ROOT / 'store' / '_public'
 
     def __enter__(self):
+        try:
+            self._open()
+            return self
+        except BaseException:
+            self.__exit__(None, None, None)     # never leave the helper programs running
+            raise
+
+    def _tail(self, name):
+        try:
+            return ' | '.join((self.dir / name).read_text(errors='replace').strip().splitlines()[-4:])[:500]
+        except OSError:
+            return ''
+
+    def _open(self):
         shutil.rmtree(self.dir, ignore_errors=True)
         folder = self.dir / secrets.token_urlsafe(16)
         folder.mkdir(parents=True)
@@ -51,32 +66,76 @@ class Tunnel:
         if not binary.exists():
             urllib.request.urlretrieve(CLOUDFLARED_URL, binary)
             binary.chmod(0o755)
-        server_log = open(self.dir / 'server.log', 'w')
-        self.procs.append(subprocess.Popen([sys.executable, '-m', 'pipeline.fileserver', '8765', str(self.dir)],
-                                           cwd=ROOT, stdout=server_log, stderr=subprocess.STDOUT))
-        tunnel_log = self.dir / 'tunnel.log'
-        self.procs.append(subprocess.Popen([str(binary), 'tunnel', '--url', 'http://127.0.0.1:8765', '--no-autoupdate'],
-                                           stdout=open(tunnel_log, 'w'), stderr=subprocess.STDOUT))
-        host = None
-        for _ in range(45):
-            time.sleep(1)
-            m = re.search(r'https://[a-z0-9-]+\.trycloudflare\.com', tunnel_log.read_text(errors='replace'))
-            if m:
-                host = m.group(0)
-                break
-        if not host:
-            raise RuntimeError('Temporary public address could not be opened')
-        url = f'{host}/{folder.name}/reel.mp4'
-        for _ in range(25):
+
+        self.procs.append(subprocess.Popen([sys.executable, '-m', 'pipeline.fileserver', str(self.PORT), str(self.dir)],
+                                           cwd=ROOT, stdout=open(self.dir / 'server.log', 'w'), stderr=subprocess.STDOUT))
+        local = f'http://127.0.0.1:{self.PORT}/{folder.name}/reel.mp4'
+        for _ in range(20):
+            time.sleep(0.5)
             try:
-                r = requests.get(url, headers={'Range': 'bytes=0-1023'}, timeout=10)
-                if r.status_code in (200, 206) and len(r.content) > 0:
-                    self.url = url
-                    return self
+                if requests.get(local, headers={'Range': 'bytes=0-1023'}, timeout=5).status_code == 206:
+                    break
             except requests.RequestException:
                 pass
-            time.sleep(2)
-        raise RuntimeError('Temporary public address did not come online')
+        else:
+            raise RuntimeError(f'Local file server did not start: {self._tail("server.log")}')
+
+        tunnel_log = self.dir / 'tunnel.log'
+        self.procs.append(subprocess.Popen([str(binary), 'tunnel', '--url', f'http://127.0.0.1:{self.PORT}', '--no-autoupdate'],
+                                           stdout=open(tunnel_log, 'w'), stderr=subprocess.STDOUT))
+        host = None
+        connected = False
+        for _ in range(60):
+            time.sleep(1)
+            text = tunnel_log.read_text(errors='replace')
+            m = re.search(r'https://([a-z0-9-]+\.trycloudflare\.com)', text)
+            host = m.group(1) if m else host
+            connected = 'Registered tunnel connection' in text
+            if host and connected:
+                break
+        if not host:
+            raise RuntimeError(f'Temporary public address could not be opened: {self._tail("tunnel.log")}')
+        url = f'https://{host}/{folder.name}/reel.mp4'
+        # A brand-new address needs a few seconds before it exists in DNS. Looking it up too
+        # early makes resolvers remember "no such host", so wait first.
+        time.sleep(8)
+        reason = 'not checked'
+        for _ in range(15):
+            ok, reason = self._reachable(host, url)
+            if ok:
+                log(f'  [link] temporary public address is online ({reason})')
+                self.url = url
+                return
+            time.sleep(4)
+        if not connected:
+            raise RuntimeError(f'Temporary public address did not come online ({reason}): {self._tail("tunnel.log")}')
+        # The tunnel itself is connected; only the check from this machine failed. Instagram
+        # resolves the address on its own, so let it try.
+        log(f'  [link] could not confirm the public address from this machine ({reason}); letting Instagram try')
+        self.url = url
+
+    @staticmethod
+    def _reachable(host, url):
+        """Fetch the first bytes through the public address, resolving the name with public
+        DNS-over-HTTPS so a stale answer in the local resolver cannot give a false "offline"."""
+        reasons = []
+        for resolver in ('https://cloudflare-dns.com/dns-query', 'https://dns.google/resolve'):
+            try:
+                answers = requests.get(resolver, params={'name': host, 'type': 'A'},
+                                       headers={'accept': 'application/dns-json'}, timeout=8).json().get('Answer') or []
+                ips = [a.get('data') for a in answers if a.get('type') == 1]
+                if not ips:
+                    reasons.append('not in public DNS yet')
+                    continue
+                code = subprocess.run(['curl', '-s', '-o', os.devnull, '-w', '%{http_code}', '--max-time', '12', '-r', '0-1023',
+                                       '--resolve', f'{host}:443:{ips[0]}', url],
+                                      capture_output=True, text=True, timeout=20).stdout.strip()
+                if code in ('200', '206'):
+                    return True, 'checked through public DNS'
+                reasons.append(f'HTTP {code}')
+            except Exception as exc:
+                reasons.append(type(exc).__name__)
+        return False, ', '.join(reasons)
 
     def __exit__(self, *exc):
         for p in self.procs:
@@ -86,6 +145,7 @@ class Tunnel:
                 p.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 p.kill()
+        self.procs = []
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
@@ -205,9 +265,11 @@ class Instagram:
             return cid if self.wait_finished(cid, wait, 'link') else None
 
     def ready_container(self, video, caption):
-        plan = [('link', self.upload_by_link, 240), ('direct', self.upload_direct, 150),
-                ('link', self.upload_by_link, 360), ('direct', self.upload_direct, 240),
-                ('link', self.upload_by_link, 600), ('direct', self.upload_direct, 420)]
+        # Direct first: in the 6 Dec 2026 rehearsal it was ready in 40-100 s every time. The link
+        # route is the independent second path.
+        plan = [('direct', self.upload_direct, 150), ('link', self.upload_by_link, 240),
+                ('direct', self.upload_direct, 240), ('link', self.upload_by_link, 360),
+                ('direct', self.upload_direct, 420)]
         for n, (label, method, wait) in enumerate(plan, 1):
             log(f'Upload attempt {n}/{len(plan)} ({label})')
             try:

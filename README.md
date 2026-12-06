@@ -31,8 +31,8 @@ one 1080×1920 video with a title card → Instagram.
 
 | Problem | What the system does |
 |---|---|
-| Instagram rejects or stalls an upload | Tries again inside the same run, alternating two upload routes, up to six times. |
-| A run fails anyway | The clock retries after 5, 10, 20, then every 30 minutes — indefinitely. |
+| Instagram rejects or stalls an upload | Re-sends the file to the same container, then tries again inside the same run, alternating two upload routes, up to five times. |
+| A run fails anyway | The clock retries after 5, 10, 20, then every 30 minutes (hourly after eight failures in a row) — indefinitely. |
 | Gemini (scene prompts) is down | Falls back to two other Gemini models, then to prompts built from the script. |
 | An image is refused by the provider | Replaces that scene with a calmer establishing shot. |
 | Cloudflare's free daily image allowance runs out | Within 3 hours of the 00:00 UTC reset it waits for the reset (`max_quota_pause_hours`); earlier in the day it uses Pollinations (slower, lower quality). The lost time is made up by a slightly shorter gap. |
