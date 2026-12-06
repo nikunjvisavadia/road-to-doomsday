@@ -3,8 +3,8 @@ on:
   workflow_dispatch:
     inputs:
       tests:
-        description: 'Which probes to run: providers, upload'
-        default: 'providers,upload'
+        description: 'Which probes to run: providers, upload, rehearsal'
+        default: 'rehearsal'
       variants:
         description: 'Upload variants'
         default: 'A1,A2,B,C,D,E'
@@ -75,3 +75,20 @@ jobs:
           retention-days: 1
       - name: Upload experiments (containers only, nothing is published)
         run: python3 diag/upload_probe.py reel/Part_*.mp4
+  rehearsal:
+    # Runs the real upload code up to a ready container, then stops. Nothing is published.
+    if: contains(inputs.tests, 'rehearsal')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      IG_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+      IG_ID: ${{ secrets.INSTAGRAM_ACCOUNT_ID }}
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 -m pip install -q requests
+      - name: Fetch a rendered reel to rehearse with
+        run: gh run download "${{ inputs.source_run }}" -R "$GITHUB_REPOSITORY" -n "${{ inputs.artifact }}" -D reel
+      - name: Upload rehearsal (containers only, nothing is published)
+        run: python3 diag/container_probe.py reel/Part_*.mp4
