@@ -17,6 +17,7 @@ from .common import (Pause, config, due_time, episode, github_output, interval_m
                      narration_hash, now_utc, parse_ts, part_dir, save_state, scene_count, summary)
 
 LOOKAHEAD = timedelta(minutes=8)    # start uploading this long before the slot opens
+RENDERER_VERSION = '9.1'            # bump to rebuild reels that were prepared by older code
 
 
 def video_path(part):
@@ -28,7 +29,8 @@ def is_ready(part):
     d = part_dir(part)
     try:
         report = json.loads((d / 'report.json').read_text(encoding='utf-8'))
-        return (report.get('part') == part and report.get('narration_sha256') == narration_hash(episode(part))
+        return (report.get('part') == part and report.get('renderer_version') == RENDERER_VERSION
+                and report.get('narration_sha256') == narration_hash(episode(part))
                 and video_path(part).stat().st_size == report.get('bytes') and (d / 'caption.txt').exists())
     except (OSError, ValueError, KeyError):
         return False

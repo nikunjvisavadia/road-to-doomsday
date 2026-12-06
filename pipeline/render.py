@@ -4,6 +4,7 @@ import json
 import math
 import re
 import subprocess
+import traceback
 import unicodedata
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -14,7 +15,7 @@ from PIL import ImageFont
 from .common import log
 
 W, H, FPS, RATE = 1080, 1920, 30, 48000
-VERSION = '9.0'
+VERSION = '9.1'
 FONT_PATH = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
 SAFE_WIDTH = 740
 SPF = RATE // FPS   # audio samples per video frame
@@ -291,14 +292,20 @@ def render(part, title, script, scenes, workdir, out_video, cfg):
 
     model = WhisperModel('base.en', device='cpu', compute_type='int8', cpu_threads=4)
     scene_words, alignment, offset = [], [], 0.0
+    timing_error_shown = []
     for i, (s, n) in enumerate(zip(scenes, frames)):
         probe = workdir / f'asr_{i}.wav'
         ffmpeg('-i', workdir / f'tempo_{i}.wav', '-ar', 16000, '-ac', 1, probe)
         try:
-            segments, _ = model.transcribe(str(probe), language='en', word_timestamps=True, beam_size=3, condition_on_previous_text=False)
+            # Hand Whisper the samples directly (no dependency on its own audio decoder).
+            samples16k, _ = sf.read(probe, dtype='float32')
+            segments, _ = model.transcribe(samples16k, language='en', word_timestamps=True, beam_size=3, condition_on_previous_text=False)
             recognized = [w for seg in segments for w in (seg.words or []) if w.word.strip()]
         except Exception as exc:   # timing hint only - never fatal
-            log(f'Scene {i + 1}: speech timing unavailable ({type(exc).__name__}); spreading words evenly')
+            log(f'Scene {i + 1}: speech timing unavailable ({type(exc).__name__}: {str(exc)[:200]}); spreading words evenly')
+            if not timing_error_shown:
+                timing_error_shown.append(True)
+                traceback.print_exc()
             recognized = []
         words = align_words(s['narration'], recognized, speech[i])
         shifted = [Word(w.word, w.start + offset, w.end + offset, w.timing) for w in words]
@@ -331,7 +338,7 @@ def render(part, title, script, scenes, workdir, out_video, cfg):
                f':measured_thresh={measured["input_thresh"]}:offset={measured["target_offset"]}:linear=true')
     ffmpeg(*inputs, '-i', narration_wav, '-filter_complex', ';'.join(chains),
            '-map', '[v]', '-map', f'{len(scenes)}:a:0', '-af', af, '-t', f'{total:.3f}',
-           '-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'high', '-level:v', '4.0', '-crf', '21',
+           '-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'high', '-level:v', '4.0', '-crf', '23',
            '-maxrate', '6M', '-bufsize', '12M', '-r', FPS, '-g', FPS * 2, '-keyint_min', FPS, '-sc_threshold', '0',
            '-flags', '+cgop', '-pix_fmt', 'yuv420p', '-color_range', 'tv', '-colorspace', 'bt709',
            '-color_primaries', 'bt709', '-color_trc', 'bt709',
