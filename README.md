@@ -35,7 +35,7 @@ one 1080×1920 video with a title card → Instagram.
 | A run fails anyway | The clock retries after 5, 10, 20, then every 30 minutes (hourly after eight failures in a row) — indefinitely. |
 | Gemini (scene prompts) is down | Falls back to two other Gemini models, then to prompts built from the script. |
 | An image is refused by the provider | Replaces that scene with a calmer establishing shot. |
-| Cloudflare's free daily image allowance runs out | Within 3 hours of the 00:00 UTC reset it waits for the reset (`max_quota_pause_hours`); earlier in the day it uses Pollinations (slower, lower quality). The lost time is made up by a slightly shorter gap. |
+| Cloudflare's free daily image allowance runs out | Uses Pollinations for the remaining pictures (slower, lower quality) and tries Cloudflare again on the next reel. The allowance (10,000 units a day, about 58 per picture) is shared with every other project on the same Cloudflare account, and in practice it comes back about 24 hours after it was spent, not at midnight. `max_quota_pause_hours` (0 = off) can make a reel wait for the midnight reset instead. |
 | A part is already on Instagram | Detected from the feed before every run; the journal is corrected, nothing is posted twice. |
 
 ## Secrets used (Settings → Secrets and variables → Actions)
