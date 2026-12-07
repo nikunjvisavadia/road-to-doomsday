@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       tests:
-        description: 'Which probes to run: providers, upload, rehearsal'
+        description: 'Which probes to run: providers, upload, rehearsal, usage'
         default: 'rehearsal'
       variants:
         description: 'Upload variants'
@@ -92,3 +92,15 @@ jobs:
         run: gh run download "${{ inputs.source_run }}" -R "$GITHUB_REPOSITORY" -n "${{ inputs.artifact }}" -D reel
       - name: Upload rehearsal (containers only, nothing is published)
         run: python3 diag/container_probe.py reel/Part_*.mp4
+  usage:
+    # Reads the Cloudflare account's Workers AI usage figures. Generates nothing.
+    if: contains(inputs.tests, 'usage')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 -m pip install -q requests
+      - run: python3 diag/usage_probe.py
