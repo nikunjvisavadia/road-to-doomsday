@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       tests:
-        description: 'Which probes to run: providers, upload, rehearsal, usage'
+        description: 'Which probes to run: providers, upload, rehearsal, usage, gemini_image'
         default: 'rehearsal'
       variants:
         description: 'Upload variants'
@@ -104,3 +104,21 @@ jobs:
       - uses: actions/checkout@v5
       - run: python3 -m pip install -q requests
       - run: python3 diag/usage_probe.py
+  gemini_image:
+    # Checks whether the Gemini key can make pictures (at most three test pictures).
+    if: contains(inputs.tests, 'gemini_image')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 -m pip install -q requests pillow
+      - run: python3 diag/gemini_image_probe.py
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: diag-gemini-images-${{ github.run_id }}
+          path: diagimg/
+          if-no-files-found: ignore
+          retention-days: 1
