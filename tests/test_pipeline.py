@@ -130,7 +130,9 @@ class Scripts(unittest.TestCase):
                 'hashtags': ['#DoctorStrange', '#StephenStrange']}
         hook, question, keywords, tags = captions.check(good, record)
         self.assertEqual(len(keywords), 4)
-        retold = dict(good, hook=' '.join(record['body'].split()[:30]))
+        spoiled = dict(good, keywords=good['keywords'] + ['Ancient One death'])
+        self.assertNotIn('Ancient One death', captions.check(spoiled, record)[2])
+        retold =dict(good, hook=' '.join(record['body'].split()[:30]))
         with self.assertRaises(ValueError):
             captions.check(retold, record)
         with self.assertRaises(ValueError):

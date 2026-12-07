@@ -15,6 +15,9 @@ from .common import GEMINI_MODELS, log
 
 VERSION = 2
 EXTRA_TAGS = ('#MarvelStudios', '#Avengers', '#MarvelRecap', '#RoadToDoomsday')
+# A search keyword containing one of these words would give the story away, so it is dropped.
+GIVEAWAY = re.compile(r'\b(death|dies|died|dead|killed|kills|murder\w*|sacrific\w*|reveal\w*|twist|ending|betray\w*|'
+                      r'resurrect\w*|returns?|survives?|identity)\b', re.I)
 
 
 def squeeze(text):
@@ -112,7 +115,7 @@ def check(data, record):
     keywords, seen = [], set()
     for k in data.get('keywords') or []:
         k = squeeze(k).strip('.,;')
-        if 3 <= len(k) <= 45 and not re.search(r'[#@]', k) and k.lower() not in seen:
+        if 3 <= len(k) <= 45 and not re.search(r'[#@]', k) and k.lower() not in seen and not GIVEAWAY.search(k):
             keywords.append(k)
             seen.add(k.lower())
     if len(keywords) < 3:
