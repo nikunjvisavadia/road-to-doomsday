@@ -43,7 +43,11 @@ def redact(text):
 
 
 def log(*parts):
-    print(redact(' '.join(str(p) for p in parts)), flush=True)
+    text = redact(' '.join(str(p) for p in parts))
+    try:
+        print(text, flush=True)
+    except UnicodeEncodeError:       # a console that cannot show emoji must never stop a run
+        print(text.encode('ascii', 'replace').decode('ascii'), flush=True)
 
 
 def config():

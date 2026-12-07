@@ -132,12 +132,15 @@ def ai_parts(record):
         'Return only JSON: {"hook": string, "question": string, "keywords": [strings], "hashtags": [strings]}.\n'
         '- hook: 1-2 sentences, 90-220 characters, that make someone want to watch the reel. Set up the situation or '
         'the stakes of THIS episode, then stop: do not summarise the episode, do not reveal how it ends or its key '
-        'twist, do not reuse sentences from the script. Plain, vivid English. No hashtags, emojis, quotation marks, '
-        'part numbers or the series name.\n'
+        'twist, do not reuse sentences from the script. Leave the tension unresolved so the viewer has to watch to '
+        'find out. Plain, vivid, grammatically correct English; apostrophes are fine (for example "the surgeon\'s '
+        'hands"). No hashtags, emojis, part numbers or the series name, and do not wrap the text in quotation marks.\n'
         '- question: one short question (under 110 characters) that invites viewers to comment with their opinion or '
         'memory of this story. It must not give away the ending.\n'
         '- keywords: 4 to 6 search phrases of 2-5 words that people type to find this story: the film or series, the '
-        'main characters, the key object or event, and phrases such as "recap" or "explained". No hashtags.\n'
+        'main characters, a place or object, and phrases such as "recap" or "explained". Keywords name topics only: '
+        'never a death, a reveal, a hidden identity, a twist or an ending (write "Ancient One Kamar-Taj", not '
+        '"Ancient One death"). No hashtags.\n'
         '- hashtags: exactly 2 hashtags specific to this episode (the film or series, and the main character), '
         'CamelCase, letters and digits only. Do not use #AvengersDoomsday, #MCU or #Marvel.\n'
     )
@@ -196,4 +199,4 @@ if __name__ == '__main__':
     from .common import config, episode
     for number in sys.argv[1:]:
         text, source = build(episode(int(number)), config())
-        print(f'================ Part {number} (written by: {source}) ================', text, '', sep='\n', flush=True)
+        log(f'================ Part {number} (written by: {source}) ================' + chr(10) + text + chr(10))
