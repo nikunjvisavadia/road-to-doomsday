@@ -95,10 +95,58 @@ class Scripts(unittest.TestCase):
                 self.assertTrue(all(len(c.split()) >= 5 for c in chunks), (record['part'], count))
 
     def test_captions_fit_instagram_and_start_with_the_part(self):
+        from pipeline import captions
         for record in EPISODES:
-            caption = main.build_caption(record, CFG)
+            caption = captions.assemble(record, CFG, *captions.template(record))
             self.assertLessEqual(len(caption), 2200)
-            self.assertRegex(caption, rf"^Part 0*{record['part']}\b")
+            self.assertRegex(caption, rf"^Part 0*{record['part']} — ")
+            self.assertIn(record['title'], caption.splitlines()[0])
+            self.assertNotIn(record['body'], caption)                 # a teaser, not the script
+            tags = [w for w in caption.split() if w.startswith('#')]
+            self.assertLessEqual(len(tags), CFG['max_hashtags'], record['part'])
+            self.assertGreaterEqual(len(tags), 4, record['part'])
+            self.assertEqual(len(tags), len({t.lower() for t in tags}))
+            self.assertIn(CFG['disclaimer'], caption)
+
+    def test_caption_hashtags_name_the_film(self):
+        from pipeline import captions
+        by_part = {r['part']: r for r in EPISODES}
+        self.assertIn('#DoctorStrange', captions.hashtags(by_part[38], CFG))
+        self.assertEqual(captions.camel_tag('Loki season 2'), '#Loki')
+        self.assertEqual(captions.camel_tag('Spider-Man: Brand New Day (2026)'), '#SpiderManBrandNewDay')
+        self.assertEqual(captions.camel_tag('Doctor Strange in the Multiverse of Madness'), '#MultiverseOfMadness')
+        self.assertEqual(captions.camel_tag('Avengers: Doomsday official trailer'), '#AvengersDoomsday')
+        self.assertIsNone(captions.camel_tag('Released Marvel films and series'))
+        tags = captions.hashtags(by_part[38], CFG, ['#StephenStrange', 'Marvel', '#Kamar-Taj', '#x', '#Extra1', '#Extra2'])
+        self.assertEqual(tags, ['#AvengersDoomsday', '#MCU', '#Marvel', '#StephenStrange', '#KamarTaj'])
+
+    def test_ai_caption_must_tease_not_retell(self):
+        from pipeline import captions
+        record = {r['part']: r for r in EPISODES}[38]
+        good = {'hook': 'A brilliant surgeon loses the one thing his whole identity was built on. The search for a cure '
+                        'takes him somewhere medicine cannot explain.',
+                'question': 'Would you give up everything you know for a second chance?',
+                'keywords': ['Doctor Strange recap', 'Stephen Strange origin', 'Kamar-Taj explained', 'MCU timeline'],
+                'hashtags': ['#DoctorStrange', '#StephenStrange']}
+        hook, question, keywords, tags = captions.check(good, record)
+        self.assertEqual(len(keywords), 4)
+        retold = dict(good, hook=' '.join(record['body'].split()[:30]))
+        with self.assertRaises(ValueError):
+            captions.check(retold, record)
+        with self.assertRaises(ValueError):
+            captions.check(dict(good, question='Tell us what you think'), record)
+        with self.assertRaises(ValueError):
+            captions.check(dict(good, hook=good['hook'] + ' #MCU'), record)
+
+    def test_caption_falls_back_to_the_template_without_the_ai_writer(self):
+        from unittest import mock
+        from pipeline import captions
+        record = {r['part']: r for r in EPISODES}[38]
+        with mock.patch.dict('os.environ', {'GEMINI_API_KEY': ''}):
+            caption, source = captions.build(record, CFG)
+        self.assertEqual(source, 'template')
+        self.assertTrue(caption.startswith('Part 038 — Stephen Strange loses everything'))
+        self.assertIn('Up next, Part 039', caption)
 
     def test_plain_prompts_are_unique_and_usable(self):
         for record in EPISODES[27:60]:

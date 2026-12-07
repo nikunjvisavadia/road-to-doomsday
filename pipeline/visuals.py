@@ -18,11 +18,10 @@ from pathlib import Path
 import requests
 from PIL import Image, ImageFilter, ImageOps
 
-from .common import ROOT, Pause, log, narration_hash, now_utc
+from .common import GEMINI_MODELS, ROOT, Pause, log, narration_hash, now_utc
 
 W, H = 1080, 1920
 FLUX = '@cf/black-forest-labs/flux-1-schnell'
-GEMINI_MODELS = ('gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest')
 STYLE = ('Cinematic photorealistic fan concept art, realistic anatomy, detailed materials, dramatic lighting, '
          'main subject centred in a tall vertical composition, no text, no logo, no watermark.')
 CALM_SHOTS = (

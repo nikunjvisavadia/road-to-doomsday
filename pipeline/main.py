@@ -36,13 +36,23 @@ def is_ready(part):
         return False
 
 
-def build_caption(record, cfg):
-    part = record['part']
-    caption = f"Part {part:03d} — {record['title']}\n\n{record['body']}"
-    if part < cfg['total_parts'] and record.get('teaser'):
-        caption += f"\n\n{record['teaser']} Follow for Part {part + 1}."
-    caption += f"\n\n{cfg['hashtags']}\n\n{cfg['disclaimer']}"
-    return caption[:2200]
+def write_caption(part, cfg, report):
+    """Writes caption.txt and notes in the report which caption format it is."""
+    from . import captions
+    caption, source = captions.build(episode(part), cfg)
+    (part_dir(part) / 'caption.txt').write_text(caption, encoding='utf-8')
+    report['caption_version'], report['caption_source'] = captions.VERSION, source
+    return report
+
+
+def refresh_caption(part, cfg):
+    """A reel prepared before the caption format changed keeps its video and gets a new caption."""
+    from . import captions
+    path = part_dir(part) / 'report.json'
+    report = json.loads(path.read_text(encoding='utf-8'))
+    if report.get('caption_version') != captions.VERSION:
+        path.write_text(json.dumps(write_caption(part, cfg, report), indent=2), encoding='utf-8')
+        log(f'Part {part}: caption rewritten in the current format ({report["caption_source"]})')
 
 
 def prepare(part, cfg, interval):
@@ -63,8 +73,7 @@ def prepare(part, cfg, interval):
     report = render.render(part, record['title'], record['narration'], scenes, d / 'tmp', video_path(part), cfg)
     report['narration_sha256'] = narration_hash(record)
     report['image_providers'] = json.loads((d / 'work' / 'visuals.json').read_text(encoding='utf-8')).get('providers', {})
-    (d / 'caption.txt').write_text(build_caption(record, cfg), encoding='utf-8')
-    (d / 'report.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
+    (d / 'report.json').write_text(json.dumps(write_caption(part, cfg, report), indent=2), encoding='utf-8')
     shutil.rmtree(d / 'tmp', ignore_errors=True)
     for image in (d / 'work').glob('scene_*.jpg'):
         image.unlink()
@@ -162,7 +171,13 @@ def run():
         log(f'Part {part} is ready; its slot opens at {due.isoformat()}')
     else:
         try:
-            state = ig.publish(part, video_path(part), (part_dir(part) / 'caption.txt').read_text(encoding='utf-8'), state, due)
+            refresh_caption(part, cfg)
+        except Exception:
+            traceback.print_exc()      # the caption already on disk is still valid
+        try:
+            caption = (part_dir(part) / 'caption.txt').read_text(encoding='utf-8')
+            log('Caption for this post:' + chr(10) + caption)
+            state = ig.publish(part, video_path(part), caption, state, due)
             published = True
             saved[part] = ''          # no need to keep the cache of a published part
         except Exception:

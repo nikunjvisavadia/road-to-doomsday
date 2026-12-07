@@ -11,10 +11,25 @@ Instagram (@themarveltimeline) on its own: one reel roughly every 90 minutes, ea
 | **Autopilot** | `.github/workflows/autopilot.yml` → `pipeline/` | One run = publish the part whose slot is open **and** prepare the following part, so the next slot only has to upload. |
 | **Journal** | `publication_state.json` | Which parts are live, and when the next slot opens (`schedule.next_due_at`). |
 | **Scripts** | `episodes.json` | The 200 approved narrations and captions. |
-| **Settings** | `config.json` | Pace, deadline, voice, hashtags. |
+| **Settings** | `config.json` | Pace, deadline, voice, core hashtags. |
 
 Each reel: 9-10 AI images (Cloudflare FLUX) → narration (Kokoro voice) → word-timed captions →
 one 1080×1920 video with a title card → Instagram.
+
+## Captions (the reel description)
+
+Written by `pipeline/captions.py` so that people watch the reel instead of reading it:
+
+1. `Part NNN — Title` (always the first line; the duplicate check relies on it)
+2. a short teaser hook that sets up the episode without giving away how it ends
+3. a question to comment on
+4. what comes next and a follow line
+5. search keywords, then at most five hashtags (`core_hashtags` from `config.json` plus the film/series and main character)
+
+Gemini writes the hook, question, keywords and the two episode hashtags; a hook that repeats the
+script is rejected. If Gemini is unavailable a plain template is used, so a caption never holds up
+a reel. The narration and on-screen subtitles are not affected. Preview without posting:
+Actions → *Diagnostics* → tests `captions`, variants `38 39 40`.
 
 ## Switches
 

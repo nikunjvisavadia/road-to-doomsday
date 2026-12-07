@@ -13,6 +13,9 @@ STORE = ROOT / 'store'
 SECRET_ENV = ('GEMINI_API_KEY', 'CF_TOKEN', 'CF_ACCOUNT', 'IG_TOKEN', 'IG_ID', 'GH_TOKEN')
 
 
+GEMINI_MODELS = ('gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest')
+
+
 class Pause(Exception):
     """Nothing more can be done until `until` (for example a daily quota reset)."""
 

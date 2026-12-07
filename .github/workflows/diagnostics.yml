@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       tests:
-        description: 'Which probes to run: providers, upload, rehearsal, usage, gemini_image'
+        description: 'Which probes to run: providers, upload, rehearsal, usage, gemini_image, captions'
         default: 'rehearsal'
       variants:
         description: 'Upload variants'
@@ -122,3 +122,16 @@ jobs:
           path: diagimg/
           if-no-files-found: ignore
           retention-days: 1
+  captions:
+    # Prints the captions the pipeline would write for a few parts. Posts nothing.
+    if: contains(inputs.tests, 'captions')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      PYTHONUNBUFFERED: '1'
+      PARTS: ${{ inputs.variants }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 -m pip install -q requests
+      - run: python3 -m pipeline.captions $PARTS
