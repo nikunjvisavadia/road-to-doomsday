@@ -1,9 +1,6 @@
 {
-  "next_part": 59,
-  "pending": {
-    "part": 59,
-    "container_id": "17978572196965076"
-  },
+  "next_part": 60,
+  "pending": null,
   "published": {
     "1": {
       "status": "confirmed by owner"
@@ -265,10 +262,15 @@
       "media_id": "17871065964673010",
       "published_at": "2026-12-08T21:18:53.971147+00:00",
       "permalink": "https://www.instagram.com/reel/Dgs8yxiq__8/"
+    },
+    "59": {
+      "media_id": "17959740264031568",
+      "published_at": "2026-12-08T22:48:24.317517+00:00",
+      "permalink": "https://www.instagram.com/reel/DgtHCw-BFSe/"
     }
   },
   "schedule": {
-    "next_due_at": "2026-12-08T22:43:53+00:00",
+    "next_due_at": "2026-12-09T00:13:45+00:00",
     "interval_minutes": 89.9,
     "not_before": null
   }
