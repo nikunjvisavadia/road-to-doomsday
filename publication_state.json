@@ -1,6 +1,9 @@
 {
   "next_part": 90,
-  "pending": null,
+  "pending": {
+    "part": 90,
+    "container_id": "17979246257965076"
+  },
   "published": {
     "1": {
       "status": "confirmed by owner"
