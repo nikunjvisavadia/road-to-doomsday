@@ -3,7 +3,7 @@
   "total_parts": 200,
 
   "target_interval_minutes": 90,
-  "min_interval_minutes": 60,
+  "min_interval_minutes": 45,
   "deadline_utc": "2026-12-17T18:00:00Z",
 
   "scenes": 10,
