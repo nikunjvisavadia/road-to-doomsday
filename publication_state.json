@@ -817,6 +817,6 @@
   "schedule": {
     "next_due_at": "2026-12-17T06:55:14+00:00",
     "interval_minutes": 45.0,
-    "not_before": null
+    "not_before": "2026-12-18T00:04:00+00:00"
   }
 }
